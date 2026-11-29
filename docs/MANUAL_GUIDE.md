@@ -27,10 +27,10 @@ python3 tools/stack_cli.py init
 Or copy one of [`examples/stack.proxmox.json`](../examples/stack.proxmox.json) or [`examples/stack.ec2.json`](../examples/stack.ec2.json) to `stack.json`, edit your hostname/paths, and render:
 
 ```bash
-python3 tools/stack_cli.py render --stack stack.json --out ./out/my-vault
+python3 tools/stack_cli.py render --stack stack.json --out ./out/stack
 ```
 
-This creates a ready-to-deploy folder `./out/my-vault/` containing `docker-compose.yml`, `docker-compose.override.yml`, `.env.example`, `Caddyfile` (if using `caddy`), and `scripts/backup_runner.sh`.
+This creates a ready-to-deploy folder `./out/stack/` containing `docker-compose.yml`, `docker-compose.override.yml`, `.env.example`, `Caddyfile` (if using `caddy`), and `scripts/backup_runner.sh`.
 
 ---
 
@@ -42,12 +42,12 @@ Pick **one** compute host path and follow it cleanly:
   1. Create a fresh Debian/Ubuntu VM (2 vCPU, 2 GB RAM, 20 GB disk), install Docker Engine + `sqlite3` + `openssl` + `curl`.
   2. Enable Proxmox Firewall on the VM to drop outbound traffic from the VM into private RFC1918 LAN subnets (keep Gateway/DNS/SSH working).
 - **Option B — AWS EC2:**
-  1. Launch an Ubuntu 24.04 instance (`t4g.small` with encrypted EBS) passing `./out/my-vault/scripts/ec2-cloud-init.yaml` as User Data.
+  1. Launch an Ubuntu 24.04 instance (`t4g.small` with encrypted EBS) passing `./out/stack/scripts/ec2-cloud-init.yaml` as User Data.
   2. In Security Groups: if using `cloudflare_tunnel` or `tailscale`, allow **no** inbound HTTP/HTTPS (`80`/`443`); if using `caddy`, allow TCP `80` and `443` from `0.0.0.0/0` and restrict SSH `22` to your IP.
 - **Option C — Generic VPS / Raspberry Pi / Linux:**
-  Run `./out/my-vault/scripts/setup_host.sh` and enable UFW firewall.
+  Run `./out/stack/scripts/setup_host.sh` (installs Docker Engine, `sqlite3`, `openssl`, `curl` and sets directory permissions) and enable UFW firewall.
 
-Now copy `./out/my-vault/` to `/opt/vaultwarden` on the server, create `.env`, and boot:
+Now copy `./out/stack/` to `/opt/vaultwarden` on the server, create `.env`, and boot:
 
 ```bash
 cd /opt/vaultwarden
@@ -125,17 +125,18 @@ export BITWARDENCLI_APPDATA_DIR=/tmp/bw-user1
 bw config server https://your-domain
 export BW_SESSION="$(bw login your@email.com --raw)"
 
-# Upload missing .1pux attachments (dry-run, then --apply)
-python3 tools/onepux_attach.py --1pux my-export.1pux
-python3 tools/onepux_attach.py --1pux my-export.1pux --apply
-
-# Audit -> Plan -> Dry-Run -> Apply
+# 1) Audit -> Plan -> Dry-Run -> Apply (deduplicate & assign space-free folders first!)
+# Note: existing folders with spaces/underscores are normalized into clean folders unless overridden in rules.json
 python3 tools/vault_audit.py --out audit_report.json
 python3 tools/vault_plan.py --audit audit_report.json --out migration_plan.json
 python3 tools/vault_apply.py --plan migration_plan.json
 python3 tools/vault_apply.py --plan migration_plan.json --apply
 
-# Clean up temporary CLI session & unencrypted exports immediately!
+# 2) Upload missing .1pux attachments onto the consolidated winners (dry-run, then --apply)
+python3 tools/onepux_attach.py --1pux my-export.1pux
+python3 tools/onepux_attach.py --1pux my-export.1pux --apply
+
+# 3) Clean up temporary CLI session & unencrypted exports immediately!
 bw logout
 unset BW_SESSION BITWARDENCLI_APPDATA_DIR
 rm -rf /tmp/bw-user1 audit_report.json migration_plan.json onepux_report.json my-export.1pux
@@ -147,7 +148,8 @@ Optional customization: copy [`examples/rules.example.json`](../examples/rules.e
 
 ## Step 7 — Schedule Encrypted Off-Site Backups, Test Restore & Offboard
 
-1. On your server, run one manual backup right after cleanup and inspect exit output:
+1. If using `rclone_cloud` with root cron, configure `rclone` as root (`sudo rclone config`) or set `RCLONE_CONFIG=/home/<user>/.config/rclone/rclone.conf` inside `/opt/vaultwarden/.env`.
+2. On your server, run one manual backup right after cleanup and inspect exit output:
 
 ```bash
 sudo /opt/vaultwarden/scripts/backup_runner.sh

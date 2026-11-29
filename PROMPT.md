@@ -11,7 +11,7 @@ I want to move out of my commercial password manager(s) into a hardened, self-ho
 Optional starting preferences (ask me about anything left blank):
 - Compute adapter (`proxmox` / `aws_ec2` / `docker_host`): <COMPUTE OR BLANK>
 - Ingress adapter (`cloudflare_tunnel` / `caddy` / `tailscale`): <INGRESS OR BLANK>
-- Backup adapter (`local_mount` / `rclone_cloud` / both): <BACKUP OR BLANK>
+- Backup adapter(s) (repeat `--backup` or list e.g. `["local_mount", "rclone_cloud"]`): <BACKUP OR BLANK>
 - Notification adapter (`resend` / `webhook` / `none`): <NOTIFY OR BLANK>
 - Migration sources (`onepassword`, `apple_passwords`, `google_password_manager`, `generic_csv_json`): <SOURCES OR BLANK>
 - Target domain (e.g. `vault.example.com`): <DOMAIN OR BLANK>
@@ -24,7 +24,7 @@ First command to run immediately: `python3 tools/doctor.py` and `python3 tools/s
 ## Phase 0 — Discover & Choose Adapters
 1. Inspect available dependencies (`python3 tools/doctor.py`) and adapters (`python3 tools/stack_cli.py list`).
 2. Interview me for any blank choices above:
-   - Hosting model (`proxmox` VM/LXC with network isolation, `aws_ec2`, or generic `docker_host`)
+   - Hosting model (`proxmox` dedicated VM with network isolation, `aws_ec2`, or generic `docker_host`)
    - Network ingress (`cloudflare_tunnel` with zero open ports, `caddy` on a public IP, or `tailscale` private-only)
    - Migration sources per user (`.1pux` export, mobile CXP for passkeys, Chrome/Apple exports)
    - Backup targets (local disk/mount, `rclone_cloud` remote, and notification preference)
@@ -43,19 +43,20 @@ First command to run immediately: `python3 tools/doctor.py` and `python3 tools/s
 Follow [`docs/SOURCE_LIMITATIONS.md`](docs/SOURCE_LIMITATIONS.md) so no credential type is silently dropped:
 - **If migrating from 1Password:**
   1. Tell me to import on mobile via **Export Data to Another App (CXP)** first so **Passkeys** transfer intact.
-  2. Export a desktop `.1pux` archive locally, run `python3 tools/onepux_extract.py --1pux <file>.1pux --out onepux_report.json` to inspect archived items / missing TOTP / attachments, and run `python3 tools/onepux_attach.py --1pux <file>.1pux` (dry-run first, then `--apply` inside an isolated `BITWARDENCLI_APPDATA_DIR`) to upload missing files cleanly.
+  2. Export a desktop `.1pux` archive locally and run `python3 tools/onepux_extract.py --1pux <file>.1pux --out onepux_report.json` to inspect archived items, TOTP entries, and attachments before deduplicating. (Upload missing attachments in Phase 3 **after** deduplicating so files land on surviving winners.)
 - **If migrating from Apple Passwords / Google Password Manager:**
   1. Walk me through iOS/Android CXP (`Export Data to Another App`) into the Bitwarden mobile app so **Passkeys + TOTP** transfer directly without CSV exposure.
   2. Review the omissions checklist in [`docs/SOURCE_LIMITATIONS.md`](docs/SOURCE_LIMITATIONS.md) with me (Wi-Fi passwords, Sign in with Apple, Apple/Google Pay cards, shared groups).
 
-## Phase 3 — Pre-Cleanup Snapshot, Audit, Deduplicate & Organize
+## Phase 3 — Pre-Cleanup Snapshot, Audit, Deduplicate & Attach Files
 Repeat **per user account**, strictly isolating each session via `export BITWARDENCLI_APPDATA_DIR=/tmp/bw-<alias>`:
 1. **Take a server snapshot/backup first** before changing a single item in Vaultwarden.
 2. Run `python3 tools/vault_audit.py --out audit_<alias>.json` (which writes only redacted SHA-256 hashes and masked usernames).
 3. Inspect duplicate groups, ugly OAuth/reset URLs, unnamed placeholders, and folder distribution with me. Confirm preferred top-level folder taxonomy (recommend short, space-free folder names like `Work`, `Finance`, `Gov`, `Shopping`, `Social`, `Dev`, `Infra`, `Tools`; save overrides in `rules.json` matching `examples/rules.example.json` if needed).
 4. Run `python3 tools/vault_plan.py --audit audit_<alias>.json --out plan_<alias>.json` (with `--rules rules.json` if created) and review the merge/rename/folder plan with me.
 5. Run `python3 tools/vault_apply.py --plan plan_<alias>.json` (dry-run) first, verify counts (`passkeys_before == passkeys_after`, `duplicate_titles == 0`), ask for approval, then run `python3 tools/vault_apply.py --plan plan_<alias>.json --apply`. Never use `--permanent` delete; keep duplicates in Trash until post-migration verification completes.
-6. Log out and delete temporary session directories + export/report artifacts immediately (`bw logout && rm -rf /tmp/bw-<alias> .bw_session* *.1pux audit_*.json plan_*.json`).
+6. If migrating 1Password `.1pux` with attachments, upload missing attachments **now** onto the consolidated winners: `python3 tools/onepux_attach.py --1pux <file>.1pux` (dry-run first, then `--apply`).
+7. Log out and delete temporary session directories + export/report artifacts immediately (`bw logout && rm -rf /tmp/bw-<alias> .bw_session* *.1pux audit_*.json plan_*.json onepux_report.json`).
 
 ## Phase 4 — Automated 3-2-1 Encrypted Backup & Mandatory Restore Drill
 1. Install and test the rendered Backup + Notify adapter scripts on the host (encrypt SQLite online snapshot + attachments/keys into one `.tar.gz.enc` or `.tar.gz.age` archive before uploading off-site).

@@ -11,7 +11,7 @@ Adding a new infrastructure provider, reverse proxy, backup destination, or noti
    - `backup` (e.g., `local_mount`, `rclone_cloud`)
    - `notify` (e.g., `resend`, `webhook`, `none`)
 2. Create `adapters/<category>/<id>/`:
-   - `adapter.json` matching the fields verified by `tests/test_adapters.py` (`id`, `category`, `name`, `summary`, `prompts`, `templates`, `post_checks`)
+   - `adapter.json` matching the fields verified by `adapters/registry.py` (`id`, `category`, `name`, `summary`, `supports`, `required_vars`, `templates`, `post_checks`)
    - `README.md` explaining prerequisites, trade-offs, and recovery behavior
    - Any `.tmpl` files referenced in `adapter.json`
 3. Register nothing manually — `adapters/registry.py` auto-discovers adapters and validates templates.

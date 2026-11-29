@@ -86,15 +86,20 @@ def run_bw(args: list[str], *, session: str | None = None, stdin_text: str | Non
     """Invoke the official Bitwarden CLI cleanly without leaking tokens in arguments."""
     tok = session or require_bw_session()
     env = dict(os.environ, BW_SESSION=tok)
-    res = subprocess.run(
-        ["bw", *args],
-        input=stdin_text,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    return res.stdout
+    try:
+        res = subprocess.run(
+            ["bw", *args],
+            input=stdin_text,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        return res.stdout
+    except subprocess.CalledProcessError as exc:
+        err = (exc.stderr or exc.stdout or "").strip()
+        cmd_label = " ".join(args[:2])
+        raise RuntimeError(f"bw {cmd_label} failed (exit={exc.returncode}): {err or 'no stderr'}") from exc
 
 
 def encode_bw_payload(payload: dict[str, Any]) -> str:

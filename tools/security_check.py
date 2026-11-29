@@ -16,8 +16,10 @@ FORBIDDEN_WORKSPACE_PATTERNS = (
     "*.1pux",
     "*.csv",
     ".env",
-    "audit_report.json",
-    "migration_plan.json",
+    ".env.*",
+    "bw-appdata*",
+    "*_report.json",
+    "*_plan.json",
 )
 
 
@@ -31,8 +33,16 @@ def check_local_hygiene(workspace: Path) -> list[str]:
     return findings
 
 
-def _fetch_status_and_body(url: str, timeout: int = 8) -> tuple[int, str]:
-    req = Request(url, headers={"User-Agent": "ownyourvault-security-check/1.0"})
+def _fetch_status_and_body(
+    url: str,
+    *,
+    method: str = "GET",
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 8,
+) -> tuple[int, str]:
+    req_headers = {"User-Agent": "ownyourvault-security-check/1.0", **(headers or {})}
+    req = Request(url, data=body, method=method, headers=req_headers)
     ctx = ssl.create_default_context()
     try:
         with urlopen(req, timeout=timeout, context=ctx) as resp:
@@ -46,13 +56,14 @@ def evaluate_endpoint_responses(
     alive_status: int,
     config_json: dict[str, Any] | None,
     admin_status: int,
-    register_status: int,
+    register_status: int | None = None,
+    register_body: str = "",
 ) -> list[dict[str, Any]]:
     """Evaluate endpoint responses cleanly without coupling to live sockets."""
     checks: list[dict[str, Any]] = []
     checks.append({"check": "alive_endpoint", "ok": alive_status == 200, "detail": f"status={alive_status}"})
 
-    # Public /api/config returns signups/environment flags on modern Vaultwarden/Bitwarden
+    # Public /api/config exposes signups flags on Vaultwarden/Bitwarden
     signups_flag = None
     if isinstance(config_json, dict):
         env = config_json.get("environment") or {}
@@ -60,7 +71,13 @@ def evaluate_endpoint_responses(
             signups_flag = bool(config_json["signupsAllowed"])
         elif "signups" in env:
             signups_flag = bool(env["signups"])
-    reg_ok = (signups_flag is False) or (register_status in (400, 403, 404, 405))
+    body_low = (register_body or "").lower()
+    if signups_flag is False:
+        reg_ok = True
+    elif signups_flag is True:
+        reg_ok = False
+    else:
+        reg_ok = (register_status in (401, 403, 404, 405)) or ("not allowed" in body_low or "registration" in body_low)
     checks.append(
         {
             "check": "signups_disabled",
@@ -96,13 +113,19 @@ def run_security_check(url: str | None, workspace: Path) -> dict[str, Any]:
             cfg_code, cfg_body = _fetch_status_and_body(f"{base}/api/config")
             cfg_json = json.loads(cfg_body) if cfg_code == 200 else None
             admin_code, _ = _fetch_status_and_body(f"{base}/admin")
-            reg_code, _ = _fetch_status_and_body(f"{base}/#/register")
+            reg_code, reg_body = _fetch_status_and_body(
+                f"{base}/identity/accounts/register/send-verification-email",
+                method="POST",
+                body=b"{}",
+                headers={"Content-Type": "application/json"},
+            )
             checks.extend(
                 evaluate_endpoint_responses(
                     alive_status=alive_code,
                     config_json=cfg_json,
                     admin_status=admin_code,
                     register_status=reg_code,
+                    register_body=reg_body,
                 )
             )
         except (URLError, ssl.SSLError, OSError, json.JSONDecodeError) as exc:

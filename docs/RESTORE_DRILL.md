@@ -37,4 +37,4 @@ openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 \
 
 2. Point a temporary Vaultwarden container on loopback (`127.0.0.1:8088:80`) at `/tmp/vw-restore-test` with `SIGNUPS_ALLOWED=false`.
 3. Log in with your Master Password + 2FA recovery/TOTP and verify item counts + an attachment open cleanly.
-4. Tear down the test container and shred `/tmp/vw-restore-test`.
+4. Tear down the test container and securely remove `/tmp/vw-restore-test` (`rm -rf /tmp/vw-restore-test` after verifying nothing remains mounted).

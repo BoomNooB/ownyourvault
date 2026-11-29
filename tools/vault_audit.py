@@ -26,15 +26,16 @@ def build_audit_report(raw_items: list[dict[str, Any]], folders: dict[str, str])
     by_title = Counter(r["name"].strip().lower() for r in rows if r["name"].strip())
     dup_titles = {k: v for k, v in sorted(by_title.items()) if v > 1}
 
-    exact_buckets: dict[tuple[str, str, str], list[str]] = defaultdict(list)
+    exact_buckets: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
     for r in rows:
         if r["has_password"] and r["hosts"]:
+            scope = r["organizationId"] or "personal"
             for host in r["hosts"]:
-                key = (host, r["username_hash"] or "NOUSER", r["password_hash"] or "NOPW")
+                key = (scope, host, r["username_hash"] or "NOUSER", r["password_hash"] or "NOPW")
                 exact_buckets[key].append(r["id"])
 
     duplicate_groups = [
-        {"host": k[0], "username_hash": k[1], "password_hash": k[2], "itemIds": sorted(set(ids))}
+        {"scope": k[0], "host": k[1], "username_hash": k[2], "password_hash": k[3], "itemIds": sorted(set(ids))}
         for k, ids in sorted(exact_buckets.items())
         if len(set(ids)) > 1
     ]
@@ -82,7 +83,9 @@ def main(argv: list[str] | None = None) -> int:
         raw_items = json.loads(run_bw(["list", "items"], session=session) or "[]")
 
     report = build_audit_report(raw_items, folders)
-    fd = os.open(args.out, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(out_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
         f.write("\n")

@@ -10,14 +10,14 @@ import sys
 from typing import Any
 
 CHECKS: tuple[tuple[str, str, str, str], ...] = (
-    ("python3", "required", "Core Python tools and migration pipeline", "apt install python3 / brew install python"),
-    ("openssl", "required", "AES-256-PBKDF2 backup encryption & verification", "apt install openssl / brew install openssl"),
-    ("sqlite3", "required", "Hot consistent SQLite backups & restore integrity checks", "apt install sqlite3 / brew install sqlite"),
-    ("tar", "required", "Archive packaging for encrypted backups", "apt install tar"),
-    ("curl", "required", "Healthchecks, API verification, and notifications", "apt install curl"),
+    ("python3", "workstation", "Core Python tools and migration pipeline", "apt install python3 / brew install python"),
+    ("openssl", "workstation", "AES-256-PBKDF2 backup encryption & verification", "apt install openssl / brew install openssl"),
+    ("sqlite3", "workstation", "Hot consistent SQLite backups & restore integrity checks", "apt install sqlite3 / brew install sqlite"),
+    ("tar", "workstation", "Archive packaging for encrypted backups", "apt install tar"),
+    ("curl", "workstation", "Healthchecks, API verification, and notifications", "apt install curl"),
     ("bw", "migration", "Bitwarden CLI for vault_audit / vault_apply / onepux_attach", "npm i -g @bitwarden/cli / brew install bitwarden-cli"),
-    ("rclone", "backup-cloud", "Off-site encrypted backup upload (rclone_cloud adapter)", "curl https://rclone.org/install.sh | sudo bash"),
-    ("docker", "host", "Running Vaultwarden & ingress containers on target host", "curl -fsSL https://get.docker.com | sh"),
+    ("rclone", "target-host", "Off-site encrypted backup upload on server (rclone_cloud)", "curl https://rclone.org/install.sh | sudo bash"),
+    ("docker", "target-host", "Target server container engine (not required on laptop)", "On Ubuntu/Debian host: curl -fsSL https://get.docker.com | sh"),
 )
 
 
@@ -36,7 +36,7 @@ def inspect_environment() -> dict[str, Any]:
                 "install_hint": install_hint,
             }
         )
-    core_ok = all(r["installed"] for r in results if r["role"] == "required")
+    core_ok = all(r["installed"] for r in results if r["role"] == "workstation")
     return {"core_ok": core_ok, "tools": results}
 
 
@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         for item in report["tools"]:
             mark = "OK" if item["installed"] else "MISSING"
             loc = item["path"] or item["install_hint"]
-            print(f"[{mark:7}] {item['command']:8} ({item['role']}) -> {loc}")
+            print(f"[{mark:7}] {item['command']:8} ({item['role']:11}) -> {loc}")
     return 0 if report["core_ok"] else 1
 
 

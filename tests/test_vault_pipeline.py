@@ -158,6 +158,86 @@ class VaultPipelineTests(unittest.TestCase):
         # Shared org item is not forced into a personal folder
         self.assertNotIn("shared-org-1", by_id)
 
+    def test_org_vs_personal_not_merged_three_dups_disambiguated_and_loser_attachments_blocked(self) -> None:
+        items = [
+            {
+                "id": "p1",
+                "type": 1,
+                "name": "SameNote",
+                "folderId": None,
+                "revisionDate": "2026-11-01T00:00:00Z",
+                "login": {"username": "u@x.test", "password": "pw", "uris": [{"match": 1, "uri": "https://a.test/"}]},
+            },
+            {
+                "id": "org1",
+                "type": 1,
+                "name": "SameNote Shared",
+                "folderId": None,
+                "organizationId": "org-1",
+                "collectionIds": ["c-1"],
+                "revisionDate": "2026-11-02T00:00:00Z",
+                "login": {"username": "u@x.test", "password": "pw", "uris": [{"uri": "https://a.test/"}]},
+            },
+            # Three items with identical title and identical masked username (distinct hosts so no dedup merge)
+            {
+                "id": "s1",
+                "type": 1,
+                "name": "DupName",
+                "folderId": None,
+                "revisionDate": "2026-11-01T00:00:00Z",
+                "login": {"username": "same@x.test", "password": "pw1", "uris": [{"uri": "https://h1.test/"}]},
+            },
+            {
+                "id": "s2",
+                "type": 1,
+                "name": "DupName",
+                "folderId": None,
+                "revisionDate": "2026-11-02T00:00:00Z",
+                "login": {"username": "same@x.test", "password": "pw2", "uris": [{"uri": "https://h2.test/"}]},
+            },
+            {
+                "id": "s3",
+                "type": 1,
+                "name": "DupName",
+                "folderId": None,
+                "revisionDate": "2026-11-03T00:00:00Z",
+                "login": {"username": "same@x.test", "password": "pw3", "uris": [{"uri": "https://h3.test/"}]},
+            },
+        ]
+        audit = build_audit_report(items, {})
+        self.assertEqual(audit["counts"]["exact_duplicate_groups"], 0)
+
+        plan = build_migration_plan(audit)
+        _, updated, trashed, stats = apply_plan_to_items(items, [], plan)
+        self.assertEqual(len(trashed), 0)
+        self.assertEqual(stats["after_active"], 5)
+        by_id = {x["id"]: x for x in updated}
+        self.assertEqual(by_id["p1"]["login"]["uris"][0]["match"], 1)
+        dup_names = [by_id[k]["name"] for k in ("s1", "s2", "s3")]
+        self.assertEqual(len(set(dup_names)), 3)
+
+        # Verify loser holding attachments refuses unsafe merge/trash
+        bad_items = [
+            {
+                "id": "win",
+                "type": 1,
+                "name": "Site",
+                "folderId": None,
+                "login": {"username": "u@x.test", "password": "pw", "fido2Credentials": [{"credentialId": "c1"}], "uris": [{"uri": "https://x.test/"}]},
+            },
+            {
+                "id": "lose",
+                "type": 1,
+                "name": "Site Old",
+                "folderId": None,
+                "attachments": [{"id": "att1", "fileName": "key.txt"}],
+                "login": {"username": "u@x.test", "password": "pw", "uris": [{"uri": "https://x.test/"}]},
+            },
+        ]
+        bad_plan = build_migration_plan(build_audit_report(bad_items, {}))
+        with self.assertRaises(ValueError):
+            apply_plan_to_items(bad_items, [], bad_plan)
+
 
 if __name__ == "__main__":
     unittest.main()

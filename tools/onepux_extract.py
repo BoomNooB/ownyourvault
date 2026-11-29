@@ -42,40 +42,49 @@ def extract_1pux_summary(archive_path: Path, attachments_out: Path | None = None
                         counts["archived"] += 1
 
                     has_totp = False
-                    fields = list(details.get("loginFields") or [])
+                    for lf in details.get("loginFields") or []:
+                        val = lf.get("value")
+                        if lf.get("designation") == "totp" or (isinstance(val, dict) and val.get("totp")):
+                            has_totp = True
+                    doc_candidates: list[dict[str, Any]] = []
+                    if isinstance(details.get("documentAttributes"), dict):
+                        doc_candidates.append(details["documentAttributes"])
                     for sec in details.get("sections") or []:
                         for f in sec.get("fields") or []:
-                            fields.append(f)
                             val = f.get("value") or {}
                             if isinstance(val, dict) and val.get("totp"):
                                 has_totp = True
+                            doc = val.get("documentAttributes") if isinstance(val, dict) else None
+                            if isinstance(doc, dict):
+                                doc_candidates.append(doc)
                     if has_totp:
                         counts["with_totp"] += 1
 
                     item_attachments: list[dict[str, Any]] = []
-                    for sec in details.get("sections") or []:
-                        for f in sec.get("fields") or []:
-                            val = f.get("value") or {}
-                            doc = val.get("documentAttributes") if isinstance(val, dict) else None
-                            if isinstance(doc, dict) and doc.get("fileName"):
-                                zip_member = f"files/{doc.get('documentId')}__{doc.get('fileName')}"
-                                if zip_member not in names:
-                                    zip_member = next(
-                                        (n for n in names if n.startswith("files/") and n.endswith(doc["fileName"])),
-                                        zip_member,
-                                    )
-                                att = {
-                                    "fileName": doc["fileName"],
-                                    "zipMember": zip_member,
-                                    "existsInZip": zip_member in names,
-                                    "byteSize": doc.get("decryptedSize"),
-                                }
-                                item_attachments.append(att)
-                                attachment_files.append({"itemTitle": overview.get("title"), **att})
-                                if attachments_out and zip_member in names:
-                                    attachments_out.mkdir(parents=True, exist_ok=True)
-                                    target = attachments_out / Path(doc["fileName"]).name
-                                    target.write_bytes(zf.read(zip_member))
+                    for doc in doc_candidates:
+                        if doc.get("fileName"):
+                            zip_member = f"files/{doc.get('documentId')}__{doc.get('fileName')}"
+                            if zip_member not in names:
+                                zip_member = next(
+                                    (n for n in names if n.startswith("files/") and n.endswith(doc["fileName"])),
+                                    zip_member,
+                                )
+                            att = {
+                                "fileName": doc["fileName"],
+                                "zipMember": zip_member,
+                                "existsInZip": zip_member in names,
+                                "byteSize": doc.get("decryptedSize"),
+                            }
+                            item_attachments.append(att)
+                            attachment_files.append({"itemTitle": overview.get("title"), **att})
+                            if attachments_out and zip_member in names:
+                                attachments_out.mkdir(parents=True, exist_ok=True)
+                                base_name = Path(doc["fileName"]).name
+                                target = attachments_out / base_name
+                                if target.exists():
+                                    prefix = str(doc.get("documentId") or item.get("uuid") or "dup")[:8]
+                                    target = attachments_out / f"{prefix}_{base_name}"
+                                target.write_bytes(zf.read(zip_member))
 
                     if item_attachments:
                         counts["with_attachments"] += 1

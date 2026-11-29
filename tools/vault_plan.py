@@ -143,25 +143,37 @@ def build_migration_plan(
     merge_by_winner = {m["winnerId"]: m for m in merges}
     surviving = [items_by_id[iid] for iid in sorted(items_by_id) if iid not in trashed_ids]
 
-    proposed_names: dict[str, str] = {}
+    base_names: dict[str, str] = {}
     for item in surviving:
         iid = item["id"]
-        base_name = rename_overrides.get(iid) or (item.get("name") or "").strip() or (item.get("hosts") or ["Unnamed Entry"])[0]
-        proposed_names[iid] = base_name
+        base_names[iid] = rename_overrides.get(iid) or (item.get("name") or "").strip() or (item.get("hosts") or ["Unnamed Entry"])[0]
 
-    name_counts = Counter(v.lower() for v in proposed_names.values())
-    seen_lower: Counter[str] = Counter()
+    base_counts = Counter(v.lower() for v in base_names.values())
+    pair_counts = Counter((base_names[s["id"]].lower(), s.get("username_masked") or "") for s in surviving)
+    pair_seen: Counter[tuple[str, str]] = Counter()
+    used_lower: set[str] = set()
+    proposed_names: dict[str, str] = {}
+
     for item in surviving:
         iid = item["id"]
-        cname = proposed_names[iid]
+        cname = base_names[iid]
         low = cname.lower()
-        if name_counts[low] > 1:
-            masked = item.get("username_masked")
-            candidate = f"{cname} ({masked})" if masked else f"{cname} (#{seen_lower[low] + 1})"
-            if sum(1 for s in surviving if proposed_names[s["id"]].lower() == low and s.get("username_masked") == masked) > 1:
-                seen_lower[low] += 1
-                candidate = f"{cname} ({masked or 'entry'} #{seen_lower[low]})"
-            proposed_names[iid] = candidate
+        masked = item.get("username_masked") or ""
+        if base_counts[low] == 1 and low not in used_lower:
+            candidate = cname
+        elif pair_counts[(low, masked)] == 1 and masked and f"{cname} ({masked})".lower() not in used_lower:
+            candidate = f"{cname} ({masked})"
+        else:
+            pair_seen[(low, masked)] += 1
+            idx = pair_seen[(low, masked)]
+            label = f"{masked} #{idx}" if masked else f"#{idx}"
+            candidate = f"{cname} ({label})"
+            while candidate.lower() in used_lower:
+                idx += 1
+                label = f"{masked} #{idx}" if masked else f"#{idx}"
+                candidate = f"{cname} ({label})"
+        used_lower.add(candidate.lower())
+        proposed_names[iid] = candidate
 
     edits: list[dict[str, Any]] = []
     for item in surviving:
@@ -241,7 +253,9 @@ def main(argv: list[str] | None = None) -> int:
     rules = json.loads(Path(args.rules).read_text(encoding="utf-8")) if args.rules else None
     plan = build_migration_plan(audit, rules=rules)
 
-    fd = os.open(args.out, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(out_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(plan, f, indent=2, ensure_ascii=False)
         f.write("\n")

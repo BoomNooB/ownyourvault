@@ -7,6 +7,6 @@
   "required_vars": [],
   "templates": [],
   "post_checks": [
-    "Shred unencrypted CSV/JSON export files after importing and verifying backup."
+    "Delete unencrypted CSV/JSON export files after importing and verifying backup."
   ]
 }

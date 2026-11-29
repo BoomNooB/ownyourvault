@@ -196,6 +196,7 @@ def render_bundle(
             )
             written.append(str(p.relative_to(out_dir)))
 
+    written.append("stack.resolved.json")
     manifest = {
         "domain": domain,
         "compute": compute,
@@ -209,6 +210,4 @@ def render_bundle(
     (out_dir / "stack.resolved.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
-    written.append("stack.resolved.json")
-    manifest["files"] = written
     return manifest

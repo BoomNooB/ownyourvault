@@ -55,11 +55,21 @@ def apply_plan_to_items(
             merged_pks: list[dict[str, Any]] = list(login.get("fido2Credentials") or [])
             seen_pk_ids = {p.get("credentialId") for p in merged_pks if p.get("credentialId")}
 
+            existing_match = {u.get("uri"): u.get("match") for u in (login.get("uris") or []) if u.get("uri")}
+
             for src_id in edit.get("mergeFrom") or []:
                 loser = active.get(src_id)
                 if not loser:
                     continue
+                if loser.get("attachments"):
+                    raise ValueError(
+                        f"Refusing to merge/trash item {src_id} ({loser.get('name')!r}) because it holds attachments; "
+                        "run vault_apply before onepux_attach or transfer attachments first."
+                    )
                 loser_login = loser.get("login") or {}
+                for u in loser_login.get("uris") or []:
+                    if u.get("uri") and u["uri"] not in existing_match:
+                        existing_match[u["uri"]] = u.get("match")
                 for pk in loser_login.get("fido2Credentials") or []:
                     cid = pk.get("credentialId")
                     if cid not in seen_pk_ids:
@@ -70,11 +80,13 @@ def apply_plan_to_items(
                     login["totp"] = loser_login["totp"]
                 if not item.get("notes") and loser.get("notes"):
                     item["notes"] = loser["notes"]
+                elif loser.get("notes") and loser["notes"] != item.get("notes"):
+                    item["notes"] = f"{item['notes']}\n\n[Merged note from {loser.get('name') or src_id}]\n{loser['notes']}"
 
             if merged_pks:
                 login["fido2Credentials"] = merged_pks
             if edit.get("uris") is not None:
-                login["uris"] = [{"match": None, "uri": u} for u in edit["uris"]]
+                login["uris"] = [{"match": existing_match.get(u), "uri": u} for u in edit["uris"]]
 
         updated_items.append(item)
 

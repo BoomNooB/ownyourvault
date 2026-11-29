@@ -98,6 +98,14 @@ def _prompt_choice(label: str, options: list[str], default: str, multi: bool = F
     return resolved
 
 
+def _prompt_optional_var(label: str, default: str) -> str:
+    try:
+        raw = input(f"{label} [{default}]: ").strip()
+    except EOFError:
+        return default
+    return raw or default
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     discovered = discover_adapters()
     print("=== OwnYourVault Interactive Stack Builder ===")
@@ -111,6 +119,20 @@ def cmd_init(args: argparse.Namespace) -> int:
     notify = _prompt_choice("Notifications", sorted(discovered["notify"]), "none")[0]
     sources = _prompt_choice("Migration sources", sorted(discovered["source"]), "onepassword", multi=True)
 
+    extra_vars: dict[str, str] = {"TZ": _prompt_optional_var("Timezone (TZ)", "UTC")}
+    if compute == "proxmox":
+        extra_vars["VM_ID"] = _prompt_optional_var("Proxmox VM ID", "102")
+    elif compute == "aws_ec2":
+        extra_vars["AWS_REGION"] = _prompt_optional_var("AWS Region", "ap-southeast-1")
+    if "local_mount" in backups:
+        extra_vars["BACKUP_LOCAL_DIR"] = _prompt_optional_var("Local/USB backup path", "/var/backups/vaultwarden")
+    if "rclone_cloud" in backups:
+        extra_vars["RCLONE_REMOTE"] = _prompt_optional_var("rclone remote path", "gdrive:Vaultwarden-backups")
+    if notify == "resend":
+        extra_vars["NOTIFY_EMAIL"] = _prompt_optional_var("Alert email (NOTIFY_TO)", "admin@example.com")
+    elif notify == "webhook":
+        extra_vars["WEBHOOK_URL"] = _prompt_optional_var("Webhook URL", "https://example.invalid/webhook")
+
     cfg = {
         "domain": domain,
         "compute": compute,
@@ -118,7 +140,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "backup": backups,
         "notify": notify,
         "sources": sources,
-        "vars": {},
+        "vars": extra_vars,
     }
     stack_path = Path(args.stack_out)
     stack_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
@@ -131,6 +153,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         domain=domain,
         out_dir=Path(args.out),
         sources=sources,
+        extra_vars=extra_vars,
     )
     print(f"\nWrote {stack_path} and rendered bundle into {args.out}/")
     print("Next step: edit .env on your server from .env.example, then follow docs/MANUAL_GUIDE.md or PROMPT.md.")

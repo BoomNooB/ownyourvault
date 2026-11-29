@@ -45,6 +45,15 @@ class RepoHygieneTests(unittest.TestCase):
         )
         self.assertFalse(all(c["ok"] for c in bad_checks))
 
+        inferred_ok = evaluate_endpoint_responses(
+            alive_status=200,
+            config_json={},
+            admin_status=404,
+            register_status=400,
+            register_body='{"message":"Registration not allowed."}',
+        )
+        self.assertTrue(all(c["ok"] for c in inferred_ok))
+
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             self.assertEqual(check_local_hygiene(ws), [])
@@ -52,8 +61,9 @@ class RepoHygieneTests(unittest.TestCase):
             self.assertEqual(check_local_hygiene(ws), [])
             (ws / ".bw_session_user").write_text("SECRET", encoding="utf-8")
             (ws / "export.1pux").write_text("ZIP", encoding="utf-8")
+            (ws / "audit_partner_report.json").write_text("{}", encoding="utf-8")
             findings = check_local_hygiene(ws)
-            self.assertEqual(sorted(findings), [".bw_session_user", "export.1pux"])
+            self.assertEqual(sorted(findings), [".bw_session_user", "audit_partner_report.json", "export.1pux"])
 
     def test_no_secrets_or_private_ips_in_repo(self) -> None:
         secret_patterns = (

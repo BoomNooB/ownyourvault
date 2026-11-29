@@ -126,7 +126,9 @@ python3 tools/vault_apply.py --plan migration_plan.json --apply   # apply after 
 bw logout && unset BW_SESSION BITWARDENCLI_APPDATA_DIR && rm -rf /tmp/bw-user1
 
 # 6. Verify an encrypted backup archive
+export BACKUP_PASSPHRASE='your-backup-passphrase'
 python3 tools/backup_verify.py --archive ./backups/vaultwarden-20261129.tar.gz.enc
+unset BACKUP_PASSPHRASE
 ```
 
 ---
