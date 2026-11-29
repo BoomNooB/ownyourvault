@@ -73,9 +73,11 @@ import hashlib, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 lines = []
 for p in sorted(root.rglob("*")):
-    if p.is_file() and p.name != "manifest.sha256":
-        digest = hashlib.sha256(p.read_bytes()).hexdigest()
-        lines.append(f"{digest}  {p.relative_to(root).as_posix()}")
+    if p.is_file() and not p.is_symlink():
+        rel = p.relative_to(root).as_posix()
+        if rel != "manifest.sha256":
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            lines.append(f"{digest}  {rel}")
 (root / "manifest.sha256").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 PY
 

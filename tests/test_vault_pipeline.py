@@ -397,6 +397,134 @@ class VaultPipelineTests(unittest.TestCase):
         self.assertTrue(check_onepux_parity(src_rep, good_audit, allow_archived_omitted=True, live_attachment_hashes={("app-id", "key.pem"): "deadbeef"})["ok"])
         self.assertFalse(check_onepux_parity(src_rep, good_audit, allow_archived_omitted=True, live_attachment_hashes={("app-id", "key.pem"): "wrongsha"})["ok"])
 
+        # Shared host with different titles ("Git" vs "GitLab"), host contradiction with matching title,
+        # title substring ("Git" vs "GitHub Enterprise"), and missing target username must ALL fail identity matching.
+        strict_checks = [
+            (
+                {"uuid": "a", "title": "Git", "hosts": ["corp.test"], "username_hash": "u1", "password_hash": "pw", "attachments": []},
+                {"id": "t1", "name": "GitLab", "hosts": ["corp.test"], "username_hash": "u1", "password_hash": "pw", "attachment_names": []},
+            ),
+            (
+                {"uuid": "b", "title": "Mail", "hosts": ["a.test"], "username_hash": "u1", "password_hash": "pw", "attachments": []},
+                {"id": "t2", "name": "Mail", "hosts": ["b.test"], "username_hash": "u1", "password_hash": "pw", "attachment_names": []},
+            ),
+            (
+                {"uuid": "c", "title": "Git", "hosts": [], "username_hash": "u1", "password_hash": "pw", "attachments": []},
+                {"id": "t3", "name": "GitHub Enterprise", "hosts": [], "username_hash": "u1", "password_hash": "pw", "attachment_names": []},
+            ),
+            (
+                {"uuid": "d", "title": "App", "hosts": ["app.test"], "username_hash": "u1", "password_hash": "pw", "attachments": []},
+                {"id": "t4", "name": "App", "hosts": ["app.test"], "username_hash": None, "password_hash": "pw", "attachment_names": []},
+            ),
+        ]
+        for s_item, t_item in strict_checks:
+            r = check_onepux_parity({"items": [s_item]}, {"items": [t_item]})
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["counts"]["missing_active_items"], 1)
+
+        # Split evidence across two ambiguous target IDs (TOTP on one, attachment on another) must FAIL CLOSED!
+        split_src = {
+            "items": [
+                {
+                    "uuid": "s1",
+                    "title": "App",
+                    "archived": False,
+                    "hosts": ["app.test"],
+                    "username_hash": "u1",
+                    "password_hash": "pw",
+                    "has_totp": True,
+                    "totp_hash": "th1",
+                    "attachments": [{"fileName": "key.pem", "sha256": "deadbeef"}],
+                }
+            ]
+        }
+        split_targets = {
+            "items": [
+                {
+                    "id": "cand-1",
+                    "name": "App",
+                    "hosts": ["app.test"],
+                    "username_hash": "u1",
+                    "password_hash": "pw",
+                    "has_totp": True,
+                    "totp_hash": "th1",
+                    "attachment_names": [],
+                },
+                {
+                    "id": "cand-2",
+                    "name": "App (al***@x)",
+                    "hosts": ["app.test"],
+                    "username_hash": "u1",
+                    "password_hash": "pw",
+                    "has_totp": False,
+                    "totp_hash": None,
+                    "attachment_names": ["key.pem"],
+                },
+            ]
+        }
+        amb_res = check_onepux_parity(
+            split_src,
+            split_targets,
+            live_attachment_hashes={("cand-2", "key.pem"): "deadbeef"},
+        )
+        self.assertFalse(amb_res["ok"])
+        self.assertEqual(amb_res["counts"]["ambiguous_matches"], 1)
+
+        # Migrated archived item present on target must STILL have its password/TOTP/attachment verified!
+        arch_src = {
+            "items": [
+                {
+                    "uuid": "arch-1",
+                    "title": "LegacyBank",
+                    "archived": True,
+                    "hosts": ["legacy.test"],
+                    "username_hash": "u1",
+                    "password_hash": "pw",
+                    "has_totp": True,
+                    "totp_hash": "th1",
+                    "attachments": [{"fileName": "cert.pem", "sha256": "cafe"}],
+                }
+            ]
+        }
+        arch_bad_target = {
+            "items": [
+                {
+                    "id": "arch-t",
+                    "name": "LegacyBank",
+                    "hosts": ["legacy.test"],
+                    "username_hash": "u1",
+                    "password_hash": "pw",
+                    "has_totp": False,
+                    "totp_hash": None,
+                    "attachment_names": [],
+                }
+            ]
+        }
+        arch_bad_res = check_onepux_parity(arch_src, arch_bad_target, allow_archived_omitted=True)
+        self.assertFalse(arch_bad_res["ok"])
+        self.assertEqual(arch_bad_res["counts"]["missing_totp"], 1)
+        self.assertEqual(arch_bad_res["counts"]["missing_attachments"], 1)
+
+        arch_good_target = {
+            "items": [
+                {
+                    "id": "arch-t",
+                    "name": "LegacyBank",
+                    "hosts": ["legacy.test"],
+                    "username_hash": "u1",
+                    "password_hash": "pw",
+                    "has_totp": True,
+                    "totp_hash": "th1",
+                    "attachment_names": ["cert.pem"],
+                }
+            ]
+        }
+        self.assertTrue(
+            check_onepux_parity(
+                arch_src, arch_good_target, live_attachment_hashes={("arch-t", "cert.pem"): "cafe"}
+            )["ok"]
+        )
+
         # Verify distinct collections inside the same Org do NOT merge together
         diff_cols = [
             {

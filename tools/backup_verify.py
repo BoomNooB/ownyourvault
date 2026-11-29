@@ -7,12 +7,24 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import sqlite3
 import subprocess
 import tempfile
 from typing import Any
+
+
+def _validate_safe_relpath(raw_rel: str) -> str:
+    if not raw_rel or raw_rel.startswith("/") or raw_rel.endswith("/") or "\\" in raw_rel or "//" in raw_rel:
+        raise ValueError(f"Unsafe manifest path: {raw_rel!r}")
+    posix = PurePosixPath(raw_rel)
+    if any(part in ("", ".", "..") for part in posix.parts):
+        raise ValueError(f"Unsafe manifest path traversal: {raw_rel!r}")
+    norm = posix.as_posix()
+    if norm == "manifest.sha256":
+        raise ValueError("manifest.sha256 must not list itself")
+    return norm
 
 
 def _verify_manifest(extract_dir: Path, *, allow_missing: bool = False) -> int:
@@ -21,25 +33,53 @@ def _verify_manifest(extract_dir: Path, *, allow_missing: bool = False) -> int:
         if allow_missing:
             return 0
         raise ValueError("Decrypted backup is missing required manifest.sha256")
-    checked = 0
+
+    extract_root = extract_dir.resolve()
+    actual_payload_files: set[str] = set()
+    for p in extract_dir.rglob("*"):
+        if p.is_symlink():
+            raise ValueError(f"Backup archive contains disallowed symlink: {p.relative_to(extract_dir)}")
+        if p.is_file():
+            rel = p.relative_to(extract_dir).as_posix()
+            if rel != "manifest.sha256":
+                actual_payload_files.add(rel)
+
+    seen_paths: set[str] = set()
     for line in manifest.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
+        raw_line = line.rstrip("\r\n")
+        if not raw_line:
             continue
-        expected_hash, rel_path = line.split(None, 1)
-        target = extract_dir / rel_path.strip()
-        if not target.is_file():
-            raise ValueError(f"Backup manifest file missing: {rel_path}")
+        expected_hash, sep, raw_rel = raw_line.partition("  ")
+        if not sep:
+            raise ValueError(f"Malformed manifest.sha256 line: {raw_line!r}")
+        if len(expected_hash) != 64 or any(c not in "0123456789abcdefABCDEF" for c in expected_hash):
+            raise ValueError(f"Invalid SHA-256 hex digest in manifest: {expected_hash!r}")
+        rel_norm = _validate_safe_relpath(raw_rel)
+        if rel_norm in seen_paths:
+            raise ValueError(f"Duplicate manifest entry: {rel_norm}")
+        seen_paths.add(rel_norm)
+
+        target = (extract_dir / rel_norm).resolve()
+        if not target.is_relative_to(extract_root):
+            raise ValueError(f"Manifest path escapes extract root: {raw_rel!r}")
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(f"Backup manifest file missing or invalid: {rel_norm}")
         actual_hash = hashlib.sha256(target.read_bytes()).hexdigest()
-        if actual_hash != expected_hash:
-            raise ValueError(f"SHA-256 checksum mismatch for {rel_path}")
-        checked += 1
-    if checked == 0 and not allow_missing:
+        if actual_hash != expected_hash.lower():
+            raise ValueError(f"SHA-256 checksum mismatch for {rel_norm}")
+
+    if not seen_paths and not allow_missing:
         raise ValueError("manifest.sha256 is empty (0 files verified)")
-    return checked
+
+    uncovered = sorted(actual_payload_files - seen_paths)
+    if uncovered and not allow_missing:
+        raise ValueError(f"manifest.sha256 incomplete; uncovered payload file(s): {uncovered}")
+
+    return len(seen_paths)
 
 
 def verify_backup_archive(archive_path: Path, passphrase: str, *, allow_legacy: bool = False) -> dict[str, Any]:
-    """Decrypt archive, require manifest checksums + rsa_key.pem + attachments schema parity, and check SQLite integrity."""
+    """Decrypt archive, require full manifest coverage + rsa_key.pem + attachments schema parity, and check SQLite."""
     if not archive_path.is_file():
         raise FileNotFoundError(f"Backup archive not found: {archive_path}")
     if not passphrase:
@@ -150,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--allow-legacy",
         action="store_true",
-        help="Allow verifying legacy archives without manifest.sha256 or full Vaultwarden table set",
+        help="Allow verifying legacy archives without full manifest.sha256 or current Vaultwarden table set",
     )
     args = parser.parse_args(argv)
 
