@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 from pathlib import Path
 import subprocess
 import tempfile
@@ -54,26 +56,29 @@ class AdapterRegistryTests(unittest.TestCase):
                         subprocess.run(["bash", "-n", str(p)], check=True)
 
     def test_stack_cli_list_and_render(self) -> None:
-        self.assertEqual(stack_cli_main(["list", "--json"]), 0)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(stack_cli_main(["list", "--json"]), 0)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "cli-out"
-            rc = stack_cli_main(
-                [
-                    "render",
-                    "--compute",
-                    "aws_ec2",
-                    "--ingress",
-                    "caddy",
-                    "--backup",
-                    "rclone_cloud",
-                    "--notify",
-                    "none",
-                    "--domain",
-                    "vault.example.org",
-                    "--out",
-                    str(out),
-                ]
-            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = stack_cli_main(
+                    [
+                        "render",
+                        "--compute",
+                        "aws_ec2",
+                        "--ingress",
+                        "caddy",
+                        "--backup",
+                        "rclone_cloud",
+                        "--notify",
+                        "none",
+                        "--domain",
+                        "vault.example.org",
+                        "--out",
+                        str(out),
+                    ]
+                )
             self.assertEqual(rc, 0)
             self.assertTrue((out / "Caddyfile").is_file())
             self.assertIn("vault.example.org", (out / "Caddyfile").read_text(encoding="utf-8"))

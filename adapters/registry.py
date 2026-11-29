@@ -204,7 +204,7 @@ def render_bundle(
         "notify": notify,
         "sources": list(sources),
         "files": written,
-        "post_checks": [chk for spec in selected for chk in spec.post_checks],
+        "post_checks": [render_template(chk, context) for spec in selected for chk in spec.post_checks],
     }
     (out_dir / "stack.resolved.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"

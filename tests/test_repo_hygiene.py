@@ -55,14 +55,19 @@ class RepoHygieneTests(unittest.TestCase):
             findings = check_local_hygiene(ws)
             self.assertEqual(sorted(findings), [".bw_session_user", "export.1pux"])
 
-    def test_no_personal_leaks_in_repo(self) -> None:
-        forbidden = ("boomnoob", "supitcha", "private-test@example.invalid", "172.23.", "192.168.1.")
+    def test_no_secrets_or_private_ips_in_repo(self) -> None:
+        secret_patterns = (
+            re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+            re.compile(r"\bre_[A-Za-z0-9]{16,}"),
+            re.compile(r"\b192\.168\.\d+\.\d+"),
+            re.compile(r"\b10\.\d+\.\d+\.\d+"),
+        )
         for path in ROOT.rglob("*"):
             if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
                 continue
-            content = path.read_text(encoding="utf-8", errors="ignore").lower()
-            for token in forbidden:
-                self.assertNotIn(token, content, f"Forbidden personal string {token!r} in {path}")
+            content = path.read_text(encoding="utf-8", errors="ignore")
+            for pat in secret_patterns:
+                self.assertIsNone(pat.search(content), f"Unexpected secret/private-IP match {pat.pattern} in {path}")
 
 
 if __name__ == "__main__":
