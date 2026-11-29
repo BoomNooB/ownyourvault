@@ -4,6 +4,8 @@
 
 อ่านฉบับเต็มและรายการไฟล์ทั้งหมดได้ที่ [English README](README.md)
 
+ดู [เครดิตและแหล่งอ้างอิงต้นทาง](README.md#credits-and-upstream-references)
+
 ---
 
 ## เริ่มต้นใช้งานภายใน 3 ขั้นตอน (ให้ AI ทำให้ หรือทำเองตามคู่มือ 100%)
@@ -14,7 +16,7 @@
 1. โคลน repo แล้วเปิดโฟลเดอร์นี้ใน AI Coding Assistant (เช่น Antigravity, Claude Code, Codex, Gemini CLI):
 
 ```bash
-git clone https://github.com/your-handle/ownyourvault.git
+git clone https://github.com/BoomNooB/ownyourvault.git
 cd ownyourvault
 ```
 

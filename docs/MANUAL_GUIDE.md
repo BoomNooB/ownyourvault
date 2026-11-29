@@ -7,7 +7,7 @@
 ## Step 1 — Check Prerequisites on Your Workstation
 
 ```bash
-git clone https://github.com/your-handle/ownyourvault.git
+git clone https://github.com/BoomNooB/ownyourvault.git
 cd ownyourvault
 python3 tools/doctor.py
 ```

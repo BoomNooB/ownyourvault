@@ -36,7 +36,7 @@ Read in: [English](README.md) · [ไทย (Thai)](README.th.md)
 1. Clone this repository and open it inside your coding assistant:
 
 ```bash
-git clone https://github.com/your-handle/ownyourvault.git
+git clone https://github.com/BoomNooB/ownyourvault.git
 cd ownyourvault
 ```
 
@@ -142,3 +142,11 @@ python3 -m unittest discover -s tests -v
 ```
 
 All adapters, template rendering combinations, `.1pux` parsing, redacted audit/plan deduplication, backup decryption verification, and markdown link/privacy invariants run without external dependencies. See [`docs/PITFALLS.md`](docs/PITFALLS.md) for real-world migration traps and fixes, [`CONTRIBUTING.md`](CONTRIBUTING.md) to add new adapters, and [`SECURITY.md`](SECURITY.md) for our safety model.
+
+## Credits and upstream references
+
+- [Vaultwarden contributors](https://github.com/dani-garcia/vaultwarden) build the self-hosted server used by the Compose templates. [Bitwarden contributors](https://github.com/bitwarden/clients) build the official apps and `bw` CLI used for migration and verification.
+- [1Password's 1PUX format documentation](https://support.1password.com/1pux-format/) describes the archive layout used by the metadata and attachment tools. The mobile migration guide relies on the [FIDO Alliance Credential Exchange specifications](https://fidoalliance.org/specifications-credential-exchange-specifications/) for supported app-to-app transfers.
+- The infrastructure adapters integrate [Proxmox VE](https://pve.proxmox.com/pve-docs/), [Amazon EC2](https://docs.aws.amazon.com/ec2/), [Docker Compose](https://docs.docker.com/compose/), [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/), [Caddy](https://caddyserver.com/docs/), and [Tailscale Serve](https://tailscale.com/kb/1312/serve). The backup and mail workflows use [SQLite](https://sqlite.org/backup.html), [OpenSSL](https://docs.openssl.org/), [rclone](https://rclone.org/docs/), and [Resend](https://resend.com/docs).
+
+The project’s workflow and restore checks grew out of the maintainer's own homelab migration. The links above credit tools used and documentation referenced; those upstream projects retain their respective licenses and are not redistributed here.
