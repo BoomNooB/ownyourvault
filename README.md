@@ -13,7 +13,7 @@ Read in: [English](README.md) · [ไทย (Thai)](README.th.md)
 | You have | Go to |
 |---|---|
 | **A coding assistant** (Claude Code, Antigravity, Codex, Gemini CLI) | [Quick Start (AI-led)](#quick-start-ai-led) — clone this repo and paste [`PROMPT.md`](PROMPT.md). |
-| **No coding assistant (DIY)** | [Doing It by Hand](#doing-it-by-hand) — pick your adapters, render your stack, and run the migration CLI tools yourself. |
+| **No coding assistant (100% DIY by hand)** | [100% Human DIY Guide](docs/MANUAL_GUIDE.md) or [Doing It by Hand](#doing-it-by-hand) below. |
 | **Multiple family members** | Run the same pipeline per user with isolated `BITWARDENCLI_APPDATA_DIR` sessions + an Organization Collection for shared logins. |
 
 ---

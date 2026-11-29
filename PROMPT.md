@@ -17,20 +17,22 @@ Optional starting preferences (ask me about anything left blank):
 - Target domain (e.g. `vault.example.com`): <DOMAIN OR BLANK>
 - Accounts to migrate (single user vs family/partner): <ACCOUNTS OR BLANK>
 
-Follow [`AGENTS.md`](AGENTS.md) strictly. Reuse scripts under [`tools/`](tools/) and adapters under [`adapters/`](adapters/) instead of rewriting ad-hoc templates. Work step by step, stop for human approval before destructive or interactive steps, and never write plaintext secrets, tokens, or unredacted exports to files or terminal output.
+Follow [`AGENTS.md`](AGENTS.md) strictly. Reuse scripts under [`tools/`](tools/) and adapters under [`adapters/`](adapters/) instead of rewriting ad-hoc YAML, shell backups, or custom Vaultwarden scripts. Work step by step, stop for human approval before destructive or interactive steps, and never write plaintext secrets, tokens, or unredacted exports to files or terminal output.
+
+First command to run immediately: `python3 tools/doctor.py` and `python3 tools/stack_cli.py list`.
 
 ## Phase 0 — Discover & Choose Adapters
-1. Read [`README.md`](README.md) and run `python3 tools/stack_cli.py list` to verify available adapters.
+1. Inspect available dependencies (`python3 tools/doctor.py`) and adapters (`python3 tools/stack_cli.py list`).
 2. Interview me for any blank choices above:
    - Hosting model (`proxmox` VM/LXC with network isolation, `aws_ec2`, or generic `docker_host`)
    - Network ingress (`cloudflare_tunnel` with zero open ports, `caddy` on a public IP, or `tailscale` private-only)
    - Migration sources per user (`.1pux` export, mobile CXP for passkeys, Chrome/Apple exports)
    - Backup targets (local disk/mount, `rclone_cloud` remote, and notification preference)
-3. Write my non-secret configuration into `stack.json` (gitignored) and render the deployment bundle into `./out/stack/` via `python3 tools/stack_cli.py render`.
+3. Write my non-secret configuration into `stack.json` (gitignored; see `examples/stack.proxmox.json` for schema) and render the deployment bundle into `./out/stack/` via `python3 tools/stack_cli.py render --stack stack.json --out ./out/stack`.
 
 ## Phase 1 — Provision & Harden Host + Vaultwarden
-1. Guide me through provisioning the chosen Compute adapter (including host firewall / security group isolation so Vaultwarden cannot scan my home LAN or accept unintended SSH/admin traffic).
-2. Configure `.env` on the server interactively without committing it, bring up Vaultwarden + Ingress adapter, and ask me to confirm `https://<DOMAIN>` loads in a browser.
+1. Guide me through provisioning the chosen Compute adapter (following `out/stack/scripts/` and [`docs/MANUAL_GUIDE.md`](docs/MANUAL_GUIDE.md), including host firewall / security group isolation so Vaultwarden cannot scan my home LAN or accept unintended SSH/admin traffic).
+2. Configure `.env` on the server interactively from `.env.example` without committing it, run `docker compose up -d` (+ `tailscale serve` if using `tailscale`), and ask me to confirm `https://<DOMAIN>` loads in a browser.
 3. Have me register user account(s), create an Organization + shared Collection if migrating multiple family members, and then immediately:
    - Set `SIGNUPS_ALLOWED=false`
    - Remove or firewall `/admin` (`ADMIN_TOKEN` unset for daily operation)
@@ -41,19 +43,19 @@ Follow [`AGENTS.md`](AGENTS.md) strictly. Reuse scripts under [`tools/`](tools/)
 Follow [`docs/SOURCE_LIMITATIONS.md`](docs/SOURCE_LIMITATIONS.md) so no credential type is silently dropped:
 - **If migrating from 1Password:**
   1. Tell me to import on mobile via **Export Data to Another App (CXP)** first so **Passkeys** transfer intact.
-  2. Export a desktop `.1pux` archive locally, run `python3 tools/onepux_extract.py` to list non-secret attachment/archive discrepancies (archived items, attached files, missing TOTP), and upload missing attachments or archived entries into Vaultwarden cleanly.
+  2. Export a desktop `.1pux` archive locally, run `python3 tools/onepux_extract.py --1pux <file>.1pux --out onepux_report.json` to inspect archived items / missing TOTP / attachments, and run `python3 tools/onepux_attach.py --1pux <file>.1pux` (dry-run first, then `--apply` inside an isolated `BITWARDENCLI_APPDATA_DIR`) to upload missing files cleanly.
 - **If migrating from Apple Passwords / Google Password Manager:**
   1. Walk me through iOS/Android CXP (`Export Data to Another App`) into the Bitwarden mobile app so **Passkeys + TOTP** transfer directly without CSV exposure.
   2. Review the omissions checklist in [`docs/SOURCE_LIMITATIONS.md`](docs/SOURCE_LIMITATIONS.md) with me (Wi-Fi passwords, Sign in with Apple, Apple/Google Pay cards, shared groups).
 
 ## Phase 3 — Pre-Cleanup Snapshot, Audit, Deduplicate & Organize
-Repeat **per user account**, strictly isolating each session via `BITWARDENCLI_APPDATA_DIR=/tmp/bw-<alias>`:
+Repeat **per user account**, strictly isolating each session via `export BITWARDENCLI_APPDATA_DIR=/tmp/bw-<alias>`:
 1. **Take a server snapshot/backup first** before changing a single item in Vaultwarden.
 2. Run `python3 tools/vault_audit.py --out audit_<alias>.json` (which writes only redacted SHA-256 hashes and masked usernames).
-3. Inspect duplicate groups, ugly OAuth/reset URLs, unnamed placeholders, and folder distribution with me. Confirm preferred top-level folder taxonomy (recommend short, space-free folder names like `Work`, `Finance`, `Gov`, `Shopping`, `Social`, `Dev`, `Infra`, `Tools`).
-4. Run `python3 tools/vault_plan.py --audit audit_<alias>.json --out plan_<alias>.json` and review the merge/rename/folder plan with me.
-5. Run `python3 tools/vault_apply.py --plan plan_<alias>.json` (dry-run) first, verify counts (`passkeys_before == passkeys_after`, `duplicate_titles == 0`), ask for approval, then run with `--apply`. Never use `--permanent` delete; keep duplicates in Trash until post-migration verification completes.
-6. Log out and delete temporary session directories immediately (`bw logout && rm -rf /tmp/bw-<alias> .bw_session*`).
+3. Inspect duplicate groups, ugly OAuth/reset URLs, unnamed placeholders, and folder distribution with me. Confirm preferred top-level folder taxonomy (recommend short, space-free folder names like `Work`, `Finance`, `Gov`, `Shopping`, `Social`, `Dev`, `Infra`, `Tools`; save overrides in `rules.json` matching `examples/rules.example.json` if needed).
+4. Run `python3 tools/vault_plan.py --audit audit_<alias>.json --out plan_<alias>.json` (with `--rules rules.json` if created) and review the merge/rename/folder plan with me.
+5. Run `python3 tools/vault_apply.py --plan plan_<alias>.json` (dry-run) first, verify counts (`passkeys_before == passkeys_after`, `duplicate_titles == 0`), ask for approval, then run `python3 tools/vault_apply.py --plan plan_<alias>.json --apply`. Never use `--permanent` delete; keep duplicates in Trash until post-migration verification completes.
+6. Log out and delete temporary session directories + export/report artifacts immediately (`bw logout && rm -rf /tmp/bw-<alias> .bw_session* *.1pux audit_*.json plan_*.json`).
 
 ## Phase 4 — Automated 3-2-1 Encrypted Backup & Mandatory Restore Drill
 1. Install and test the rendered Backup + Notify adapter scripts on the host (encrypt SQLite online snapshot + attachments/keys into one `.tar.gz.enc` or `.tar.gz.age` archive before uploading off-site).

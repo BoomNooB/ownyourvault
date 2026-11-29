@@ -1,0 +1,18 @@
+{
+  "domain": "vault.example.com",
+  "compute": "proxmox",
+  "ingress": "cloudflare_tunnel",
+  "backup": ["local_mount", "rclone_cloud"],
+  "notify": "resend",
+  "sources": ["onepassword", "apple_passwords"],
+  "vars": {
+    "VM_ID": "102",
+    "VM_CORES": "2",
+    "VM_MEM_MB": "2048",
+    "VM_DISK_GB": "20",
+    "TZ": "Asia/Bangkok",
+    "BACKUP_LOCAL_DIR": "/mnt/usb-backup/vaultwarden",
+    "RCLONE_REMOTE": "gdrive:Homelab/Vaultwarden-backups",
+    "NOTIFY_EMAIL": "admin@example.com"
+  }
+}

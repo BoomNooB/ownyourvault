@@ -1,0 +1,19 @@
+{
+  "default_folder": "Tools",
+  "trash_ids": [],
+  "renames": {
+    "example-item-uuid-1": "Bank Card (*1234)",
+    "example-item-uuid-2": "GitHub (Work)"
+  },
+  "folders": {
+    "example-item-uuid-1": "Finance"
+  },
+  "folder_keywords": {
+    "Finance": ["bank", "card", "tax", "wise", "paypal", "stripe"],
+    "Dev": ["github", "gitlab", "docker", "aws", "cloudflare", "npm", "pypi"],
+    "Infra": ["proxmox", "mikrotik", "unifi", "synology", "tailscale", "router", "vault"],
+    "Gov": [".go.th", "gov", "passport", "sso", "university"],
+    "Shopping": ["amazon", "shopee", "lazada", "agoda", "booking", "shop"],
+    "Social": ["discord", "instagram", "facebook", "reddit", "line", "whatsapp", "steam"]
+  }
+}

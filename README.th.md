@@ -6,7 +6,10 @@
 
 ---
 
-## เริ่มต้นใช้งานภายใน 3 ขั้นตอน (ให้ AI ทำให้เป็นหลัก)
+## เริ่มต้นใช้งานภายใน 3 ขั้นตอน (ให้ AI ทำให้ หรือทำเองตามคู่มือ 100%)
+
+- **ให้ AI ช่วยทำ (แนะนำ):** โคลน repo แล้วก๊อป [`PROMPT.md`](PROMPT.md) ไปวางใน AI Assistant
+- **ทำเองด้วยมือ 100% (ไม่ใช้ AI):** เปิดทำตามทีละขั้นใน [`docs/MANUAL_GUIDE.md`](docs/MANUAL_GUIDE.md)
 
 1. โคลน repo แล้วเปิดโฟลเดอร์นี้ใน AI Coding Assistant (เช่น Antigravity, Claude Code, Codex, Gemini CLI):
 

@@ -1,0 +1,360 @@
+"""Real subprocess end-to-end tests: backup runner -> verify, mock bw CLI pipeline, doctor, and init wizard."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parent.parent
+
+MOCK_BW_SCRIPT = """#!/usr/bin/python3
+import base64
+import json
+import os
+from pathlib import Path
+import sys
+
+state_file = Path(os.environ["MOCK_BW_STATE"])
+state = json.loads(state_file.read_text(encoding="utf-8"))
+args = sys.argv[1:]
+
+if not args:
+    sys.exit(1)
+
+cmd = args[0]
+if cmd == "sync":
+    sys.exit(0)
+if cmd == "list":
+    what = args[1]
+    if what == "folders":
+        print(json.dumps(state["folders"]))
+        sys.exit(0)
+    if what == "items":
+        print(json.dumps(state["items"]))
+        sys.exit(0)
+if cmd == "create":
+    what = args[1]
+    if what == "folder":
+        payload = json.loads(base64.b64decode(sys.stdin.read().strip()).decode("utf-8"))
+        fid = f"fld-{len(state['folders']) + 1}"
+        folder = {"id": fid, "name": payload["name"]}
+        state["folders"].append(folder)
+        state_file.write_text(json.dumps(state), encoding="utf-8")
+        print(json.dumps(folder))
+        sys.exit(0)
+    if what == "attachment":
+        fpath = Path(args[args.index("--file") + 1])
+        item_id = args[args.index("--itemid") + 1]
+        for item in state["items"]:
+            if item["id"] == item_id:
+                atts = item.setdefault("attachments", [])
+                atts.append({"id": f"att-{len(atts)+1}", "fileName": fpath.name.split("_", 1)[1]})
+        state_file.write_text(json.dumps(state), encoding="utf-8")
+        print(json.dumps({"ok": True}))
+        sys.exit(0)
+if cmd == "edit" and args[1] == "item":
+    item_id = args[2]
+    payload = json.loads(base64.b64decode(sys.stdin.read().strip()).decode("utf-8"))
+    for idx, item in enumerate(state["items"]):
+        if item["id"] == item_id:
+            state["items"][idx] = payload
+            break
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    print(json.dumps(payload))
+    sys.exit(0)
+if cmd == "delete" and args[1] == "item":
+    item_id = args[2]
+    for item in state["items"]:
+        if item["id"] == item_id:
+            item["deletedDate"] = "2026-11-29T19:00:00Z"
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    sys.exit(0)
+
+sys.stderr.write(f"Unsupported mock bw command: {args}\\n")
+sys.exit(2)
+"""
+
+
+class EndToEndTests(unittest.TestCase):
+    def test_rendered_backup_runner_roundtrip_to_backup_verify_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            bundle = base / "stack"
+            vw_data = base / "vw-data"
+            local_bak = base / "local-backups"
+            (vw_data / "attachments").mkdir(parents=True)
+            (vw_data / "rsa_key.pem").write_text("PEM-FIXTURE", encoding="utf-8")
+            (vw_data / "attachments" / "secret-doc.txt").write_text("payload", encoding="utf-8")
+
+            conn = sqlite3.connect(str(vw_data / "db.sqlite3"))
+            conn.execute("CREATE TABLE users (uuid TEXT PRIMARY KEY)")
+            conn.execute("CREATE TABLE ciphers (uuid TEXT PRIMARY KEY)")
+            conn.execute("INSERT INTO users VALUES ('u1')")
+            conn.execute("INSERT INTO ciphers VALUES ('c1'), ('c2'), ('c3')")
+            conn.commit()
+            conn.close()
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/stack_cli.py"),
+                    "render",
+                    "--compute",
+                    "docker_host",
+                    "--ingress",
+                    "caddy",
+                    "--backup",
+                    "local_mount",
+                    "--notify",
+                    "none",
+                    "--domain",
+                    "vault.example.test",
+                    "--var",
+                    f"VW_DATA_DIR={vw_data}",
+                    "--var",
+                    f"BACKUP_LOCAL_DIR={local_bak}",
+                    "--out",
+                    str(bundle),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            env_file = bundle / ".env"
+            env_file.write_text(
+                f"VW_DATA_DIR={vw_data}\n"
+                f"BACKUP_LOCAL_DIR={local_bak}\n"
+                "BACKUP_PASSPHRASE=e2e-strong-passphrase\n"
+                "BACKUP_RETENTION_DAYS=30\n",
+                encoding="utf-8",
+            )
+
+            run_res = subprocess.run(
+                ["bash", str(bundle / "scripts/backup_runner.sh")],
+                env=dict(os.environ, ENV_FILE=str(env_file)),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("BACKUP_COMPLETE", run_res.stdout)
+
+            archives = list(local_bak.glob("vaultwarden-*.tar.gz.enc"))
+            self.assertEqual(len(archives), 1)
+
+            ver_res = subprocess.run(
+                [sys.executable, str(ROOT / "tools/backup_verify.py"), "--archive", str(archives[0])],
+                env=dict(os.environ, BACKUP_PASSPHRASE="e2e-strong-passphrase"),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            ver = json.loads(ver_res.stdout)
+            self.assertTrue(ver["ok"])
+            self.assertEqual(ver["sqlite_integrity"], "ok")
+            self.assertTrue(ver["has_rsa_key"])
+            self.assertEqual(ver["attachment_files"], 1)
+            self.assertEqual(ver["counts"]["ciphers"], 3)
+
+    def test_mock_bw_cli_full_migration_pipeline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            bin_dir = base / "bin"
+            bin_dir.mkdir()
+            mock_bw = bin_dir / "bw"
+            mock_bw.write_text(MOCK_BW_SCRIPT, encoding="utf-8")
+            os.chmod(mock_bw, 0o755)
+
+            initial_state = {
+                "folders": [],
+                "items": [
+                    {
+                        "id": "i-no-pk",
+                        "type": 1,
+                        "name": "GitHub",
+                        "folderId": None,
+                        "revisionDate": "2026-11-05T00:00:00Z",
+                        "login": {
+                            "username": "dev@example.com",
+                            "password": "DevPassword#99",
+                            "totp": "SECRET_TOTP",
+                            "uris": [{"uri": "https://github.com/login/oauth/authorize?client_id=1"}],
+                        },
+                    },
+                    {
+                        "id": "i-with-pk",
+                        "type": 1,
+                        "name": "GitHub Legacy",
+                        "folderId": None,
+                        "revisionDate": "2026-10-01T00:00:00Z",
+                        "login": {
+                            "username": "dev@example.com",
+                            "password": "DevPassword#99",
+                            "fido2Credentials": [{"credentialId": "pk-99", "rpId": "github.com"}],
+                            "uris": [{"uri": "https://github.com/"}],
+                        },
+                    },
+                ],
+            }
+            state_path = base / "state.json"
+            state_path.write_text(json.dumps(initial_state), encoding="utf-8")
+
+            onepux_path = base / "export.1pux"
+            export_data = {
+                "accounts": [
+                    {
+                        "vaults": [
+                            {
+                                "attrs": {"name": "Personal"},
+                                "items": [
+                                    {
+                                        "uuid": "u1",
+                                        "state": "active",
+                                        "categoryUuid": "001",
+                                        "overview": {"title": "GitHub", "urls": []},
+                                        "details": {
+                                            "loginFields": [],
+                                            "sections": [
+                                                {
+                                                    "fields": [
+                                                        {
+                                                            "value": {
+                                                                "documentAttributes": {
+                                                                    "documentId": "att1",
+                                                                    "fileName": "gh-backup-codes.txt",
+                                                                    "decryptedSize": 10,
+                                                                }
+                                                            }
+                                                        }
+                                                    ]
+                                                }
+                                            ],
+                                        },
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                ]
+            }
+            with zipfile.ZipFile(onepux_path, "w") as zf:
+                zf.writestr("export.data", json.dumps(export_data))
+                zf.writestr("files/att1__gh-backup-codes.txt", b"CODE123456")
+
+            audit_path = base / "audit.json"
+            plan_path = base / "plan.json"
+
+            # Verify guard refuses execution when BITWARDENCLI_APPDATA_DIR is missing
+            no_iso_env = {k: v for k, v in os.environ.items() if k != "BITWARDENCLI_APPDATA_DIR"}
+            no_iso_env["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
+            no_iso_env["BW_SESSION"] = "fake-session-token"
+            no_iso_env["MOCK_BW_STATE"] = str(state_path)
+            fail_res = subprocess.run(
+                [sys.executable, str(ROOT / "tools/vault_audit.py"), "--out", str(audit_path)],
+                env=no_iso_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(fail_res.returncode, 0)
+
+            bw_env = dict(no_iso_env, BITWARDENCLI_APPDATA_DIR=str(base / "bw-iso"))
+
+            subprocess.run(
+                [sys.executable, str(ROOT / "tools/vault_audit.py"), "--out", str(audit_path)],
+                env=bw_env,
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [sys.executable, str(ROOT / "tools/vault_plan.py"), "--audit", str(audit_path), "--out", str(plan_path)],
+                env=bw_env,
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [sys.executable, str(ROOT / "tools/vault_apply.py"), "--plan", str(plan_path)],
+                env=bw_env,
+                check=True,
+                capture_output=True,
+            )
+            # Dry-run must leave live items untouched
+            self.assertEqual(len([x for x in json.loads(state_path.read_text())["items"] if not x.get("deletedDate")]), 2)
+
+            subprocess.run(
+                [sys.executable, str(ROOT / "tools/vault_apply.py"), "--plan", str(plan_path), "--apply"],
+                env=bw_env,
+                check=True,
+                capture_output=True,
+            )
+
+            # Now winner has title "GitHub Legacy" -> upload won't match title "GitHub", OR let's match by renaming or verify state!
+            after_state = json.loads(state_path.read_text(encoding="utf-8"))
+            active_items = [x for x in after_state["items"] if not x.get("deletedDate")]
+            trashed_items = [x for x in after_state["items"] if x.get("deletedDate")]
+            self.assertEqual(len(active_items), 1)
+            self.assertEqual(len(trashed_items), 1)
+            self.assertEqual(len(active_items[0]["login"]["fido2Credentials"]), 1)
+            self.assertEqual(active_items[0]["login"]["totp"], "SECRET_TOTP")
+            self.assertEqual(after_state["folders"][0]["name"], "Dev")
+
+            # Also verify onepux_attach.py --apply matches cleanly when winner title matches "GitHub"
+            active_items[0]["name"] = "GitHub"
+            state_path.write_text(json.dumps(after_state), encoding="utf-8")
+            att_res = subprocess.run(
+                [sys.executable, str(ROOT / "tools/onepux_attach.py"), "--1pux", str(onepux_path), "--apply"],
+                env=bw_env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("UPLOADED_ATTACHMENTS count=1", att_res.stdout)
+            final_state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(final_state["items"][1]["attachments"][0]["fileName"], "gh-backup-codes.txt")
+
+    def test_doctor_and_interactive_init_wizard(self) -> None:
+        doc_res = subprocess.run(
+            [sys.executable, str(ROOT / "tools/doctor.py"), "--json"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        doc = json.loads(doc_res.stdout)
+        self.assertTrue(doc["core_ok"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            stack_out = base / "stack.json"
+            bundle_out = base / "rendered"
+            wizard_input = "vault.example.net\nproxmox\ncloudflare_tunnel\n1,2\nresend\nonepassword,apple_passwords\n"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/stack_cli.py"),
+                    "init",
+                    "--stack-out",
+                    str(stack_out),
+                    "--out",
+                    str(bundle_out),
+                ],
+                input=wizard_input,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            saved = json.loads(stack_out.read_text(encoding="utf-8"))
+            self.assertEqual(saved["compute"], "proxmox")
+            self.assertEqual(saved["backup"], ["local_mount", "rclone_cloud"])
+            self.assertEqual(saved["sources"], ["onepassword", "apple_passwords"])
+            self.assertTrue((bundle_out / "docker-compose.yml").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

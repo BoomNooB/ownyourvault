@@ -75,12 +75,79 @@ def cmd_render(args: argparse.Namespace) -> int:
     return 0
 
 
+def _prompt_choice(label: str, options: list[str], default: str, multi: bool = False) -> list[str]:
+    print(f"\nSelect {label}:")
+    for idx, opt in enumerate(options, 1):
+        print(f"  {idx}) {opt}")
+    hint = f"comma-separated numbers or ids [default: {default}]" if multi else f"number or id [default: {default}]"
+    raw = input(f"> {hint}: ").strip()
+    if not raw:
+        return [x.strip() for x in default.split(",") if x.strip()]
+    tokens = [t.strip() for t in raw.split(",") if t.strip()] if multi else [raw]
+    resolved: list[str] = []
+    for tok in tokens:
+        if tok.isdigit():
+            i = int(tok)
+            if 1 <= i <= len(options):
+                resolved.append(options[i - 1])
+                continue
+            raise SystemExit(f"Selection out of range: {tok}")
+        if tok not in options:
+            raise SystemExit(f"Unknown option {tok!r}; choose from {options}")
+        resolved.append(tok)
+    return resolved
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    discovered = discover_adapters()
+    print("=== OwnYourVault Interactive Stack Builder ===")
+    domain = input("Target Vaultwarden hostname (e.g. vault.example.com): ").strip()
+    if not domain:
+        raise SystemExit("Domain cannot be empty")
+
+    compute = _prompt_choice("Compute host", sorted(discovered["compute"]), "proxmox")[0]
+    ingress = _prompt_choice("Ingress / HTTPS", sorted(discovered["ingress"]), "cloudflare_tunnel")[0]
+    backups = _prompt_choice("Backup targets", sorted(discovered["backup"]), "local_mount,rclone_cloud", multi=True)
+    notify = _prompt_choice("Notifications", sorted(discovered["notify"]), "none")[0]
+    sources = _prompt_choice("Migration sources", sorted(discovered["source"]), "onepassword", multi=True)
+
+    cfg = {
+        "domain": domain,
+        "compute": compute,
+        "ingress": ingress,
+        "backup": backups,
+        "notify": notify,
+        "sources": sources,
+        "vars": {},
+    }
+    stack_path = Path(args.stack_out)
+    stack_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    manifest = render_bundle(
+        compute=compute,
+        ingress=ingress,
+        backup=backups,
+        notify=notify,
+        domain=domain,
+        out_dir=Path(args.out),
+        sources=sources,
+    )
+    print(f"\nWrote {stack_path} and rendered bundle into {args.out}/")
+    print("Next step: edit .env on your server from .env.example, then follow docs/MANUAL_GUIDE.md or PROMPT.md.")
+    print(json.dumps({"files": manifest["files"], "post_checks": manifest["post_checks"]}, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Inspect and render ownyourvault adapter stacks.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_list = sub.add_parser("list", help="List available adapters by category")
     p_list.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+
+    p_init = sub.add_parser("init", help="Interactive wizard to choose adapters and render a bundle")
+    p_init.add_argument("--stack-out", default="stack.json", help="Where to save stack.json (default: stack.json)")
+    p_init.add_argument("--out", default="./out/stack", help="Output bundle directory")
 
     p_render = sub.add_parser("render", help="Render a deployment bundle from selected adapters")
     p_render.add_argument("--stack", help="Optional stack.json file")
@@ -99,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "list":
         return cmd_list(args.json)
+    if args.command == "init":
+        return cmd_init(args)
     if args.command == "render":
         return cmd_render(args)
     return 1
