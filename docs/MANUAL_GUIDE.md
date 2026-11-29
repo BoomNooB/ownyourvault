@@ -47,19 +47,20 @@ Pick **one** compute host path and follow it cleanly:
 - **Option C — Generic VPS / Raspberry Pi / Linux:**
   Run `./out/stack/scripts/setup_host.sh` (installs Docker Engine, `sqlite3`, `openssl`, `curl` and sets directory permissions) and enable UFW firewall.
 
-Now copy `./out/stack/` to `/opt/vaultwarden` on the server, create `.env`, and boot:
+Now copy `./out/stack/` to `/opt/vaultwarden` on the server, create **two isolated env files** (`vaultwarden.env` for the web app and `.env` for host backup/tunnel/webhook secrets), and boot:
 
 ```bash
 cd /opt/vaultwarden
+cp vaultwarden.env.example vaultwarden.env
 cp .env.example .env
-chmod 600 .env
-# Generate temporary setup ADMIN_TOKEN and permanent BACKUP_PASSPHRASE:
-openssl rand -base64 48   # save temporarily as ADMIN_TOKEN if needed during setup
-openssl rand -base64 32   # save as BACKUP_PASSPHRASE AND write on your printed Emergency Sheet!
-nano .env
+chmod 600 vaultwarden.env .env
+# Generate temporary setup ADMIN_TOKEN (vaultwarden.env) and permanent BACKUP_PASSPHRASE (.env):
+openssl rand -base64 48   # optional temporary ADMIN_TOKEN during setup
+openssl rand -base64 32   # save as BACKUP_PASSPHRASE in .env AND write on your printed Emergency Sheet!
+nano vaultwarden.env .env
 ```
 
-Fill `.env` (`DOMAIN`, `TUNNEL_TOKEN` if using Cloudflare Tunnel, `BACKUP_PASSPHRASE`), then start:
+Fill `vaultwarden.env` (`DOMAIN`, `TZ`, temporary setup flags) and `.env` (`VW_DATA_DIR`, `TUNNEL_TOKEN` if using Cloudflare Tunnel, `BACKUP_PASSPHRASE`, `BACKUP_MOUNT_POINT` / `BACKUP_MOUNT_UUID` if using `local_mount`, `WEBHOOK_URL` if using `webhook`), then start:
 
 ```bash
 docker compose up -d
@@ -80,10 +81,10 @@ Temporarily keep `SIGNUPS_ALLOWED=true` only while creating your account(s) (or 
 
 1. Open `https://your-domain`, register your account(s), create a **Family Organization + Collection** (optional), confirm your partner joins, and enable **Account Settings → Security → Keys → KDF: Argon2id**.
 2. Enable **Two-Step Login** (Authenticator TOTP + optionally a WebAuthn Passkey so browser refreshes stay effortless). Write down every **2FA Recovery Code**.
-3. On your server, edit `.env` to **disable public signups** and **remove `ADMIN_TOKEN`**, then restart:
+3. On your server, edit `vaultwarden.env` to **disable public signups** and **remove `ADMIN_TOKEN`**, then restart:
 
 ```bash
-# In /opt/vaultwarden/.env:
+# In /opt/vaultwarden/vaultwarden.env:
 #   SIGNUPS_ALLOWED=false
 #   comment out / delete ADMIN_TOKEN=
 docker compose up -d
@@ -132,35 +133,38 @@ python3 tools/vault_plan.py --audit audit_report.json --out migration_plan.json
 python3 tools/vault_apply.py --plan migration_plan.json
 python3 tools/vault_apply.py --plan migration_plan.json --apply
 
-# 2) Upload missing .1pux attachments onto the consolidated winners (dry-run, then --apply)
-python3 tools/onepux_attach.py --1pux my-export.1pux
-python3 tools/onepux_attach.py --1pux my-export.1pux --apply
+# 2) Build explicit attachment upload plan, review every itemId (shared Org items require manual review), then apply
+python3 tools/onepux_attach.py --1pux my-export.1pux --out attach_plan.json
+python3 tools/onepux_attach.py --1pux my-export.1pux --plan attach_plan.json --apply
 
-# 3) Clean up temporary CLI session & unencrypted exports immediately!
+# 3) Reconcile counts BEFORE deleting my-export.1pux (compare archived, with_totp, with_attachments against post-cleanup audit)
+python3 tools/vault_audit.py --out audit_after.json
+
+# 4) Clean up temporary CLI session & audit artifacts (delete my-export.1pux by exact filename ONLY after parity + off-site restore succeed)
 bw logout
 unset BW_SESSION BITWARDENCLI_APPDATA_DIR
-rm -rf /tmp/bw-user1 audit_report.json migration_plan.json onepux_report.json my-export.1pux
+rm -rf /tmp/bw-user1 audit_report.json audit_after.json migration_plan.json attach_plan.json
 ```
 
 Optional customization: copy [`examples/rules.example.json`](../examples/rules.example.json) to `rules.json`, customize `renames` / `folders` / `trash_ids`, and pass `--rules rules.json` to `tools/vault_plan.py`.
 
 ---
 
-## Step 7 — Schedule Encrypted Off-Site Backups, Test Restore & Offboard
+## Step 7 — Schedule Encrypted Off-Site Backups, Verify Cron Off-Site Restore & Offboard
 
-1. If using `rclone_cloud` with root cron, configure `rclone` as root (`sudo rclone config`) or set `RCLONE_CONFIG=/home/<user>/.config/rclone/rclone.conf` inside `/opt/vaultwarden/.env`.
+1. If using `local_mount`, set `BACKUP_MOUNT_POINT` (and `BACKUP_MOUNT_UUID`) in `/opt/vaultwarden/.env`. If using `rclone_cloud` with root cron, configure `rclone` as root (`sudo rclone config`) or set `RCLONE_CONFIG=/home/<user>/.config/rclone/rclone.conf` inside `/opt/vaultwarden/.env`.
 2. On your server, run one manual backup right after cleanup and inspect exit output:
 
 ```bash
 sudo /opt/vaultwarden/scripts/backup_runner.sh
 ```
 
-2. Add a nightly cron job (`sudo crontab -e`) at `03:00`:
+3. Add a nightly cron job (`sudo crontab -e`) at `03:00`:
 
 ```cron
 0 3 * * * /opt/vaultwarden/scripts/backup_runner.sh >> /var/log/vaultwarden-backup.log 2>&1
 ```
 
-3. **Run the mandatory Restore Drill** using [`RESTORE_DRILL.md`](RESTORE_DRILL.md) and `tools/backup_verify.py`.
-4. Print [`EMERGENCY_SHEET.md`](EMERGENCY_SHEET.md), fill in Master Password / Recovery Codes / Break-Glass keys by hand, and store it safely offline.
-5. On phones and browsers: set **Bitwarden** as default AutoFill provider, turn **OFF** Chrome/Safari "Offer to save passwords", wait 7–14 days of daily use, empty Trash when confident, and only then cancel old subscriptions.
+4. **Wait for at least one scheduled cron run**, fetch **that cron-produced archive from off-site (`rclone copy`)**, and run the mandatory Restore Drill using [`RESTORE_DRILL.md`](RESTORE_DRILL.md) + `tools/backup_verify.py` before removing `my-export.1pux` (`rm -f -- my-export.1pux onepux_report.json`).
+5. Print [`EMERGENCY_SHEET.md`](EMERGENCY_SHEET.md), fill in Master Password / Recovery Codes / Break-Glass keys by hand, and store it safely offline.
+6. On phones and browsers: set **Bitwarden** as default AutoFill provider, turn **OFF** Chrome/Safari "Offer to save passwords", wait 7–14 days of daily use, empty Trash when confident, and only then cancel old subscriptions.

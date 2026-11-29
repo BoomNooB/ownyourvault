@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Match attachments from a 1Password .1pux export to live Vaultwarden items and upload missing files."""
+"""Plan and upload missing .1pux attachments strictly via reviewed item IDs."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def plan_attachment_uploads(
     onepux_report: dict[str, Any],
     bw_items: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Match .1pux attachment entries to active Vaultwarden items without uploading duplicates."""
+    """Match .1pux attachments strictly against non-shared personal items to build an explicit itemId plan."""
     active = [x for x in bw_items if not x.get("deletedDate")]
     by_title: dict[str, list[dict[str, Any]]] = {}
     for item in active:
@@ -42,23 +42,30 @@ def plan_attachment_uploads(
         if not atts:
             continue
         title_key = (src.get("title") or "").strip().lower()
-        candidates = by_title.get(title_key, [])
-        if len(candidates) != 1:
+        all_candidates = by_title.get(title_key, [])
+        personal_candidates = [c for c in all_candidates if not c.get("organizationId")]
+
+        if len(all_candidates) != 1 or not personal_candidates:
+            reason = (
+                "org_item_requires_explicit_item_id"
+                if all_candidates and not personal_candidates
+                else ("no_unique_title_match" if not all_candidates else "multiple_title_matches")
+            )
             for att in atts:
+                unmatched.append({"sourceTitle": src.get("title"), "fileName": att["fileName"], "reason": reason})
+            continue
+
+        target = personal_candidates[0]
+        existing_names = {a.get("fileName") for a in (target.get("attachments") or []) if a.get("fileName")}
+        for att in atts:
+            if not att.get("existsInZip"):
                 unmatched.append(
                     {
                         "sourceTitle": src.get("title"),
                         "fileName": att["fileName"],
-                        "reason": "no_unique_title_match" if not candidates else "multiple_title_matches",
+                        "reason": "missing_or_ambiguous_in_zip",
                     }
                 )
-            continue
-
-        target = candidates[0]
-        existing_names = {a.get("fileName") for a in (target.get("attachments") or []) if a.get("fileName")}
-        for att in atts:
-            if not att.get("existsInZip"):
-                unmatched.append({"sourceTitle": src.get("title"), "fileName": att["fileName"], "reason": "missing_in_zip"})
                 continue
             if att["fileName"] in existing_names:
                 already_present.append({"itemId": target["id"], "itemName": target["name"], "fileName": att["fileName"]})
@@ -69,6 +76,7 @@ def plan_attachment_uploads(
                     "itemName": target["name"],
                     "fileName": att["fileName"],
                     "zipMember": att["zipMember"],
+                    "documentId": att.get("documentId"),
                 }
             )
 
@@ -85,27 +93,56 @@ def plan_attachment_uploads(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Match and upload missing .1pux attachments into Vaultwarden.")
+    parser = argparse.ArgumentParser(
+        description="Build an explicit attach_plan.json (dry-run) or upload approved itemId targets (--apply --plan)."
+    )
     parser.add_argument("--1pux", dest="onepux", required=True, help="Path to 1Password .1pux archive")
-    parser.add_argument("--apply", action="store_true", help="Upload missing attachments (default: dry-run)")
+    parser.add_argument("--out", default="attach_plan.json", help="Output attachment plan JSON in dry-run mode")
+    parser.add_argument("--plan", help="Approved attach_plan.json required for --apply")
+    parser.add_argument("--apply", action="store_true", help="Upload entries from --plan (requires --plan)")
     parser.add_argument("--allow-shared-session", action="store_true", help="Skip isolated BITWARDENCLI_APPDATA_DIR guard")
     args = parser.parse_args(argv)
 
     session = require_bw_session(require_isolated_dir=not args.allow_shared_session)
     run_bw(["sync"], session=session)
     bw_items = json.loads(run_bw(["list", "items"], session=session) or "[]")
-    report = extract_1pux_summary(Path(args.onepux))
-    plan = plan_attachment_uploads(report, bw_items)
 
-    print(json.dumps({"mode": "APPLY" if args.apply else "DRY_RUN", **plan["counts"]}))
-    if not args.apply or not plan["uploads"]:
+    if not args.apply:
+        report = extract_1pux_summary(Path(args.onepux))
+        plan = plan_attachment_uploads(report, bw_items)
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(out_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(plan, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print(json.dumps({"mode": "DRY_RUN", "plan_file": str(out_path), **plan["counts"]}))
         return 0
+
+    if not args.plan:
+        raise SystemExit("--apply requires --plan attach_plan.json generated during dry-run review")
+
+    approved_plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+    uploads = approved_plan.get("uploads") or []
+    print(json.dumps({"mode": "APPLY", "planned_uploads": len(uploads)}))
+    if not uploads:
+        return 0
+
+    active_by_id = {x["id"]: x for x in bw_items if not x.get("deletedDate")}
+    for entry in uploads:
+        target = active_by_id.get(entry.get("itemId", ""))
+        if not target:
+            raise SystemExit(f"Approved target itemId {entry.get('itemId')!r} not found or deleted")
+        if target.get("organizationId") and not entry.get("allowSharedItem"):
+            raise SystemExit(
+                f"Refusing upload to shared Org item {target['id']} ({target.get('name')!r}) unless allowSharedItem=true in plan"
+            )
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="vw-att-"))
     os.chmod(tmp_dir, 0o700)
     try:
         with zipfile.ZipFile(args.onepux, "r") as zf:
-            for idx, entry in enumerate(plan["uploads"]):
+            for idx, entry in enumerate(uploads):
                 out_file = tmp_dir / f"{idx}_{Path(entry['fileName']).name}"
                 out_file.write_bytes(zf.read(entry["zipMember"]))
                 run_bw(
@@ -113,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
                     session=session,
                 )
         run_bw(["sync"], session=session)
-        print(f"UPLOADED_ATTACHMENTS count={len(plan['uploads'])}")
+        print(f"UPLOADED_ATTACHMENTS count={len(uploads)}")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return 0

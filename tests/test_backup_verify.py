@@ -13,20 +13,33 @@ from tools.backup_verify import verify_backup_archive
 
 
 class BackupVerifyTests(unittest.TestCase):
-    def _build_encrypted_archive(self, base: Path, passphrase: str) -> Path:
+    def _build_encrypted_archive(
+        self,
+        base: Path,
+        passphrase: str,
+        *,
+        include_rsa: bool = True,
+        attachment_file: bool = True,
+        db_attachment_row: bool = False,
+    ) -> Path:
         stage = base / "stage"
-        (stage / "attachments").mkdir(parents=True)
-        (stage / "rsa_key.pem").write_text("DUMMY_PEM", encoding="utf-8")
-        (stage / "attachments" / "sample.bin").write_bytes(b"hello")
+        (stage / "attachments" / "c1").mkdir(parents=True)
+        if include_rsa:
+            (stage / "rsa_key.pem").write_text("DUMMY_PEM", encoding="utf-8")
+        if attachment_file:
+            (stage / "attachments" / "c1" / "att1").write_bytes(b"hello")
 
         db_path = stage / "db.sqlite3"
         conn = sqlite3.connect(str(db_path))
         conn.execute("CREATE TABLE users (uuid TEXT PRIMARY KEY)")
         conn.execute("CREATE TABLE ciphers (uuid TEXT PRIMARY KEY)")
         conn.execute("CREATE TABLE folders (uuid TEXT PRIMARY KEY)")
+        conn.execute("CREATE TABLE attachments (id TEXT PRIMARY KEY, cipher_uuid TEXT)")
         conn.execute("INSERT INTO users VALUES ('u1')")
         conn.execute("INSERT INTO ciphers VALUES ('c1'), ('c2')")
         conn.execute("INSERT INTO folders VALUES ('f1')")
+        if db_attachment_row:
+            conn.execute("INSERT INTO attachments VALUES ('att1', 'c1')")
         conn.commit()
         conn.close()
 
@@ -57,17 +70,32 @@ class BackupVerifyTests(unittest.TestCase):
 
     def test_valid_and_wrong_passphrase(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            archive = self._build_encrypted_archive(Path(tmp), "correct-horse-battery-staple")
+            archive = self._build_encrypted_archive(
+                Path(tmp), "correct-horse-battery-staple", db_attachment_row=True
+            )
             result = verify_backup_archive(archive, "correct-horse-battery-staple")
             self.assertTrue(result["ok"])
             self.assertEqual(result["sqlite_integrity"], "ok")
             self.assertTrue(result["has_rsa_key"])
             self.assertEqual(result["attachment_files"], 1)
             self.assertEqual(result["counts"]["ciphers"], 2)
-            self.assertEqual(result["counts"]["users"], 1)
+            self.assertEqual(result["counts"]["attachments"], 1)
 
             with self.assertRaises(subprocess.CalledProcessError):
                 verify_backup_archive(archive, "wrong-passphrase")
+
+    def test_missing_rsa_key_or_missing_db_attachment_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            no_rsa = self._build_encrypted_archive(Path(tmp) / "a", "pass123", include_rsa=False)
+            (Path(tmp) / "a").mkdir(exist_ok=True)
+            with self.assertRaisesRegex(ValueError, "rsa_key.pem"):
+                verify_backup_archive(no_rsa, "pass123")
+
+            missing_att = self._build_encrypted_archive(
+                Path(tmp) / "b", "pass123", attachment_file=False, db_attachment_row=True
+            )
+            with self.assertRaisesRegex(ValueError, "missing attachment"):
+                verify_backup_archive(missing_att, "pass123")
 
 
 if __name__ == "__main__":

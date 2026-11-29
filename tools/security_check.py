@@ -17,6 +17,7 @@ FORBIDDEN_WORKSPACE_PATTERNS = (
     "*.csv",
     ".env",
     ".env.*",
+    "vaultwarden.env",
     "bw-appdata*",
     "*_report.json",
     "*_plan.json",
@@ -28,9 +29,9 @@ def check_local_hygiene(workspace: Path) -> list[str]:
     findings: list[str] = []
     for pattern in FORBIDDEN_WORKSPACE_PATTERNS:
         for p in sorted(workspace.glob(pattern)):
-            if p.name != ".env.example":
+            if not p.name.endswith(".example"):
                 findings.append(str(p.relative_to(workspace)))
-    return findings
+    return sorted(set(findings))
 
 
 def _fetch_status_and_body(
@@ -63,26 +64,38 @@ def evaluate_endpoint_responses(
     checks: list[dict[str, Any]] = []
     checks.append({"check": "alive_endpoint", "ok": alive_status == 200, "detail": f"status={alive_status}"})
 
-    # Public /api/config exposes signups flags on Vaultwarden/Bitwarden
-    signups_flag = None
+    # Vaultwarden exposes settings.disableUserRegistration (True = signups disabled) on /api/config.
+    signups_disabled: bool | None = None
     if isinstance(config_json, dict):
+        settings = config_json.get("settings") or {}
         env = config_json.get("environment") or {}
-        if "signupsAllowed" in config_json:
-            signups_flag = bool(config_json["signupsAllowed"])
-        elif "signups" in env:
-            signups_flag = bool(env["signups"])
+        if isinstance(settings.get("disableUserRegistration"), bool):
+            signups_disabled = settings["disableUserRegistration"]
+        elif isinstance(config_json.get("signupsAllowed"), bool):
+            signups_disabled = not config_json["signupsAllowed"]
+        elif isinstance(env.get("signups"), bool):
+            signups_disabled = not env["signups"]
+
     body_low = (register_body or "").lower()
-    if signups_flag is False:
+    explicit_disabled_body = (
+        register_status in (400, 403)
+        and ("registration not allowed" in body_low or "signups are not allowed" in body_low)
+    )
+    if signups_disabled is True or explicit_disabled_body:
         reg_ok = True
-    elif signups_flag is True:
+        status_label = "confirmed"
+    elif signups_disabled is False:
         reg_ok = False
+        status_label = "failed"
     else:
-        reg_ok = (register_status in (401, 403, 404, 405)) or ("not allowed" in body_low or "registration" in body_low)
+        reg_ok = False
+        status_label = "unverified"
     checks.append(
         {
             "check": "signups_disabled",
             "ok": reg_ok,
-            "detail": f"signups_flag={signups_flag} register_status={register_status}",
+            "status": status_label,
+            "detail": f"disableUserRegistration={signups_disabled} register_status={register_status}",
         }
     )
 

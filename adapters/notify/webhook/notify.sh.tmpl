@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Notification transport: generic JSON webhook (Slack/Discord-compatible fields).
+# Reads WEBHOOK_URL strictly from host .env at runtime (never baked into rendered files).
 set -euo pipefail
 
 STATUS="${1:-INFO}"
 MSG="${2:-Vaultwarden backup update}"
-URL="${WEBHOOK_URL:-{{WEBHOOK_URL}}}"
+URL="${WEBHOOK_URL:-}"
 
-if [[ "$URL" == *"example.invalid"* ]]; then
-  echo "WEBHOOK_URL is not configured (still set to example.invalid)" >&2
+if [[ -z "$URL" || "$URL" == *"example.invalid"* ]]; then
+  echo "WEBHOOK_URL must be set inside host .env (never commit webhook URLs in stack.json)" >&2
   exit 1
 fi
 

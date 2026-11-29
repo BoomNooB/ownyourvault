@@ -1,9 +1,10 @@
 #!/usr/bin/python3
-"""Decrypt an encrypted Vaultwarden backup archive into a temp sandbox and verify SQLite integrity."""
+"""Decrypt an encrypted Vaultwarden backup archive into a temp sandbox and verify completeness + SQLite integrity."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,8 +15,27 @@ import tempfile
 from typing import Any
 
 
+def _verify_manifest(extract_dir: Path) -> int:
+    manifest = extract_dir / "manifest.sha256"
+    if not manifest.is_file():
+        return 0
+    checked = 0
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        expected_hash, rel_path = line.split(None, 1)
+        target = extract_dir / rel_path.strip()
+        if not target.is_file():
+            raise ValueError(f"Backup manifest file missing: {rel_path}")
+        actual_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+        if actual_hash != expected_hash:
+            raise ValueError(f"SHA-256 checksum mismatch for {rel_path}")
+        checked += 1
+    return checked
+
+
 def verify_backup_archive(archive_path: Path, passphrase: str) -> dict[str, Any]:
-    """Decrypt archive with OpenSSL AES-256-PBKDF2, validate SQLite integrity, and count core tables."""
+    """Decrypt archive, check manifest checksums, require rsa_key.pem, verify SQLite integrity & DB attachment parity."""
     if not archive_path.is_file():
         raise FileNotFoundError(f"Backup archive not found: {archive_path}")
     if not passphrase:
@@ -57,9 +77,16 @@ def verify_backup_archive(archive_path: Path, passphrase: str) -> dict[str, Any]
             text=True,
         )
 
+        manifest_checked = _verify_manifest(extract_dir)
+
         db_path = extract_dir / "db.sqlite3"
         if not db_path.is_file():
             raise ValueError("Decrypted backup does not contain db.sqlite3")
+        if not (extract_dir / "rsa_key.pem").is_file():
+            raise ValueError("Decrypted backup does not contain rsa_key.pem")
+
+        attachments_dir = extract_dir / "attachments"
+        missing_attachments: list[str] = []
 
         conn = sqlite3.connect(str(db_path))
         try:
@@ -71,21 +98,32 @@ def verify_backup_archive(archive_path: Path, passphrase: str) -> dict[str, Any]
                 for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
             counts: dict[str, int] = {}
-            for tbl in ("users", "ciphers", "folders", "organizations"):
+            for tbl in ("users", "ciphers", "folders", "organizations", "attachments"):
                 if tbl in tables:
                     counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+
+            if "attachments" in tables:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(attachments)").fetchall()}
+                if {"id", "cipher_uuid"}.issubset(cols):
+                    for att_id, cipher_uuid in conn.execute("SELECT id, cipher_uuid FROM attachments").fetchall():
+                        expected_file = attachments_dir / str(cipher_uuid) / str(att_id)
+                        if not expected_file.is_file():
+                            missing_attachments.append(f"{cipher_uuid}/{att_id}")
         finally:
             conn.close()
 
-        attachments_dir = extract_dir / "attachments"
+        if missing_attachments:
+            raise ValueError(f"DB references missing attachment file(s): {missing_attachments}")
+
         attachment_files = sum(1 for p in attachments_dir.rglob("*") if p.is_file()) if attachments_dir.is_dir() else 0
 
         return {
             "ok": True,
             "archive": archive_path.name,
             "sqlite_integrity": integrity,
+            "manifest_files_verified": manifest_checked,
             "counts": counts,
-            "has_rsa_key": (extract_dir / "rsa_key.pem").is_file(),
+            "has_rsa_key": True,
             "attachment_files": attachment_files,
         }
     finally:

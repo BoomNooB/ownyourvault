@@ -6,8 +6,9 @@ services:
     image: vaultwarden/server:latest
     container_name: vaultwarden
     restart: unless-stopped
+    # Least privilege: Vaultwarden receives ONLY vaultwarden.env (never host backup/tunnel/webhook secrets in .env).
     env_file:
-      - .env
+      - vaultwarden.env
     volumes:
       - ${VW_DATA_DIR:-./vw-data}:/data
     healthcheck:

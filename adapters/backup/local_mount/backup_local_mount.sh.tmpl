@@ -1,10 +1,59 @@
 #!/usr/bin/env bash
-# Backup transport: local disk / USB mount / NAS share.
+# Backup transport: local disk / USB mount / NAS share with mount & UUID guards.
 set -euo pipefail
 
 ARCHIVE_PATH="${1:?Usage: backup_local_mount.sh <archive_path> <stamp>}"
 DEST_DIR="${BACKUP_LOCAL_DIR:-{{BACKUP_LOCAL_DIR}}}"
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-{{BACKUP_RETENTION_DAYS}}}"
+MOUNT_POINT="${BACKUP_MOUNT_POINT:-}"
+MOUNT_UUID="${BACKUP_MOUNT_UUID:-}"
+ALLOW_ROOT="${ALLOW_ROOT_FS_BACKUP:-false}"
+
+CHECK_PATH="$DEST_DIR"
+if [[ -n "$MOUNT_POINT" ]]; then
+  CHECK_PATH="$MOUNT_POINT"
+  if [[ ! -d "$MOUNT_POINT" ]]; then
+    echo "Backup mount point does not exist: $MOUNT_POINT" >&2
+    exit 1
+  fi
+  if command -v mountpoint >/dev/null 2>&1; then
+    if ! mountpoint -q "$MOUNT_POINT"; then
+      echo "Refusing local backup: $MOUNT_POINT is NOT mounted" >&2
+      exit 1
+    fi
+  fi
+  MOUNT_REAL="$(cd "$MOUNT_POINT" && pwd -P)"
+  ACTUAL_MOUNT="$(df -P "$MOUNT_REAL" | awk 'NR==2{print $NF}')"
+  if [[ "$ACTUAL_MOUNT" != "$MOUNT_REAL" ]]; then
+    echo "Refusing local backup: $MOUNT_POINT is not a dedicated mountpoint (mounted on $ACTUAL_MOUNT)" >&2
+    exit 1
+  fi
+fi
+
+# Prevent silently filling OS root volume if external disk/NAS is unplugged unless explicitly allowed.
+if [[ "$ALLOW_ROOT" != "true" ]]; then
+  PROBE="$CHECK_PATH"
+  while [[ ! -e "$PROBE" && "$PROBE" != "/" ]]; do
+    PROBE="$(dirname "$PROBE")"
+  done
+  FS_MOUNT="$(df -P "$PROBE" | awk 'NR==2{print $NF}')"
+  if [[ "$FS_MOUNT" == "/" || "$FS_MOUNT" == "/System/Volumes/Data" ]]; then
+    echo "Refusing local backup: $CHECK_PATH resolves to OS volume '$FS_MOUNT' (unplugged disk? Set BACKUP_MOUNT_POINT or ALLOW_ROOT_FS_BACKUP=true)" >&2
+    exit 1
+  fi
+fi
+
+if [[ -n "$MOUNT_UUID" ]]; then
+  if ! command -v findmnt >/dev/null 2>&1; then
+    echo "BACKUP_MOUNT_UUID is set but findmnt command is unavailable" >&2
+    exit 1
+  fi
+  ACTUAL_UUID="$(findmnt -nr -o UUID --target "$CHECK_PATH" || true)"
+  if [[ "$ACTUAL_UUID" != "$MOUNT_UUID" ]]; then
+    echo "Refusing local backup: UUID mismatch ($ACTUAL_UUID != $MOUNT_UUID)" >&2
+    exit 1
+  fi
+fi
 
 mkdir -p "$DEST_DIR"
 chmod 700 "$DEST_DIR"

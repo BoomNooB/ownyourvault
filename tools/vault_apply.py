@@ -18,6 +18,31 @@ if str(ROOT) not in sys.path:
 from tools.bw_session import encode_bw_payload, require_bw_session, run_bw  # noqa: E402
 
 
+def _sharing_scope(item: dict[str, Any]) -> tuple[str | None, tuple[str, ...]]:
+    return item.get("organizationId") or None, tuple(sorted(item.get("collectionIds") or ()))
+
+
+def verify_written_items(updated_items: list[dict[str, Any]], live_items: list[dict[str, Any]]) -> None:
+    """Confirm every edited winner retained passkeys and TOTP on the server before trashing losers."""
+    live_by_id = {x["id"]: x for x in live_items if not x.get("deletedDate")}
+    for expected in updated_items:
+        iid = expected["id"]
+        live = live_by_id.get(iid)
+        if not live:
+            raise RuntimeError(f"Post-write check failed: item {iid} missing from server; losers NOT trashed")
+        exp_login = expected.get("login") or {}
+        live_login = live.get("login") or {}
+        exp_pks = {p.get("credentialId") for p in (exp_login.get("fido2Credentials") or []) if p.get("credentialId")}
+        live_pks = {p.get("credentialId") for p in (live_login.get("fido2Credentials") or []) if p.get("credentialId")}
+        missing_pks = exp_pks - live_pks
+        if missing_pks:
+            raise RuntimeError(
+                f"Post-write check failed on item {iid}: missing passkeys {sorted(missing_pks)}; losers NOT trashed"
+            )
+        if exp_login.get("totp") and not live_login.get("totp"):
+            raise RuntimeError(f"Post-write check failed on item {iid}: TOTP missing on server; losers NOT trashed")
+
+
 def apply_plan_to_items(
     raw_items: list[dict[str, Any]],
     existing_folders: list[dict[str, Any]],
@@ -61,6 +86,11 @@ def apply_plan_to_items(
                 loser = active.get(src_id)
                 if not loser:
                     continue
+                if _sharing_scope(loser) != _sharing_scope(item):
+                    raise ValueError(
+                        f"Refusing cross-sharing merge between {item['id']} {_sharing_scope(item)} "
+                        f"and {src_id} {_sharing_scope(loser)}"
+                    )
                 if loser.get("attachments"):
                     raise ValueError(
                         f"Refusing to merge/trash item {src_id} ({loser.get('name')!r}) because it holds attachments; "
@@ -148,6 +178,11 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(fid, str) and fid.startswith("NEW:"):
             item["folderId"] = created_map[fid[4:]]
         run_bw(["edit", "item", item["id"]], session=session, stdin_text=encode_bw_payload(item))
+
+    # Re-read live server state and verify passkeys/TOTP survived BEFORE trashing any duplicate.
+    run_bw(["sync"], session=session)
+    live_after_edits = json.loads(run_bw(["list", "items"], session=session) or "[]")
+    verify_written_items(updated_items, live_after_edits)
 
     # Intentionally soft-delete (move to Trash without --permanent) so duplicates stay recoverable.
     for tid in trashed_ids:

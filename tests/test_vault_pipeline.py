@@ -7,7 +7,7 @@ import unittest
 
 from tools.vault_audit import build_audit_report
 from tools.vault_plan import build_migration_plan
-from tools.vault_apply import apply_plan_to_items
+from tools.vault_apply import apply_plan_to_items, verify_written_items
 
 
 def _sample_vault() -> tuple[list[dict], list[dict]]:
@@ -237,6 +237,33 @@ class VaultPipelineTests(unittest.TestCase):
         bad_plan = build_migration_plan(build_audit_report(bad_items, {}))
         with self.assertRaises(ValueError):
             apply_plan_to_items(bad_items, [], bad_plan)
+
+        # Verify read-after-write check catches server dropping passkey BEFORE losers are trashed
+        expected_written = [{"id": "w1", "login": {"fido2Credentials": [{"credentialId": "pk1"}], "totp": "TOTP"}}]
+        dropped_live = [{"id": "w1", "login": {"fido2Credentials": [], "totp": "TOTP"}}]
+        with self.assertRaisesRegex(RuntimeError, "losers NOT trashed"):
+            verify_written_items(expected_written, dropped_live)
+
+        # Verify distinct collections inside the same Org do NOT merge together
+        diff_cols = [
+            {
+                "id": "o1",
+                "type": 1,
+                "name": "OrgA",
+                "organizationId": "org-1",
+                "collectionIds": ["col-a"],
+                "login": {"username": "u@x.test", "password": "pw", "uris": [{"uri": "https://x.test/"}]},
+            },
+            {
+                "id": "o2",
+                "type": 1,
+                "name": "OrgB",
+                "organizationId": "org-1",
+                "collectionIds": ["col-b"],
+                "login": {"username": "u@x.test", "password": "pw", "uris": [{"uri": "https://x.test/"}]},
+            },
+        ]
+        self.assertEqual(build_audit_report(diff_cols, {})["counts"]["exact_duplicate_groups"], 0)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,6 @@
     "AWS_REGION": "ap-southeast-1",
     "EC2_INSTANCE_TYPE": "t4g.small",
     "TZ": "UTC",
-    "RCLONE_REMOTE": "s3:my-vault-backups/vaultwarden",
-    "WEBHOOK_URL": "https://ntfy.sh/replace-with-private-topic"
+    "RCLONE_REMOTE": "s3:my-vault-backups/vaultwarden"
   }
 }

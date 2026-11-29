@@ -18,7 +18,9 @@ rules.json
 # Secrets, sessions, exports, keys, backups (NEVER commit)
 .env
 .env.*
+vaultwarden.env
 !.env.example
+!vaultwarden.env.example
 .bw_session*
 bw-appdata*/
 *.1pux

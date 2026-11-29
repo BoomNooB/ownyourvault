@@ -63,26 +63,38 @@ def extract_1pux_summary(archive_path: Path, attachments_out: Path | None = None
                     item_attachments: list[dict[str, Any]] = []
                     for doc in doc_candidates:
                         if doc.get("fileName"):
-                            zip_member = f"files/{doc.get('documentId')}__{doc.get('fileName')}"
-                            if zip_member not in names:
-                                zip_member = next(
-                                    (n for n in names if n.startswith("files/") and n.endswith(doc["fileName"])),
-                                    zip_member,
+                            doc_id = (doc.get("documentId") or "").strip()
+                            file_name = doc["fileName"]
+                            exact_member = f"files/{doc_id}__{file_name}" if doc_id else ""
+                            zip_member: str | None = None
+                            ambiguous = False
+                            if exact_member and exact_member in names:
+                                zip_member = exact_member
+                            elif doc_id:
+                                id_matches = sorted(
+                                    n for n in names if n.startswith(f"files/{doc_id}__")
                                 )
+                                if len(id_matches) == 1:
+                                    zip_member = id_matches[0]
+                                elif len(id_matches) > 1:
+                                    ambiguous = True
+                            exists = zip_member is not None and zip_member in names
                             att = {
-                                "fileName": doc["fileName"],
+                                "documentId": doc_id or None,
+                                "fileName": file_name,
                                 "zipMember": zip_member,
-                                "existsInZip": zip_member in names,
+                                "existsInZip": exists,
+                                "ambiguous": ambiguous,
                                 "byteSize": doc.get("decryptedSize"),
                             }
                             item_attachments.append(att)
                             attachment_files.append({"itemTitle": overview.get("title"), **att})
-                            if attachments_out and zip_member in names:
+                            if attachments_out and exists and zip_member is not None:
                                 attachments_out.mkdir(parents=True, exist_ok=True)
-                                base_name = Path(doc["fileName"]).name
+                                base_name = Path(file_name).name
                                 target = attachments_out / base_name
                                 if target.exists():
-                                    prefix = str(doc.get("documentId") or item.get("uuid") or "dup")[:8]
+                                    prefix = str(doc_id or item.get("uuid") or "dup")[:8]
                                     target = attachments_out / f"{prefix}_{base_name}"
                                 target.write_bytes(zf.read(zip_member))
 
@@ -121,7 +133,9 @@ def main(argv: list[str] | None = None) -> int:
 
     att_dir = Path(args.extract_attachments_dir) if args.extract_attachments_dir else None
     report = extract_1pux_summary(Path(args.onepux), attachments_out=att_dir)
-    Path(args.out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report["counts"]))
     return 0
 

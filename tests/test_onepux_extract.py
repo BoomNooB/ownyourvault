@@ -86,6 +86,43 @@ class OnePuxExtractTests(unittest.TestCase):
             self.assertEqual(report["counts"]["with_attachments"], 1)
             self.assertEqual((att_out / "recovery-key.txt").read_bytes(), b"SSH_KEY_PLACEHOLDER")
 
+    def test_does_not_guess_wrong_file_by_suffix_when_document_id_missing(self) -> None:
+        export_data = {
+            "accounts": [
+                {
+                    "vaults": [
+                        {
+                            "attrs": {"name": "Personal"},
+                            "items": [
+                                {
+                                    "uuid": "item-b",
+                                    "state": "active",
+                                    "categoryUuid": "006",
+                                    "overview": {"title": "Doc Two", "urls": []},
+                                    "details": {
+                                        "documentAttributes": {
+                                            "documentId": "doc999",
+                                            "fileName": "recovery-key.txt",
+                                            "decryptedSize": 10,
+                                        }
+                                    },
+                                }
+                            ],
+                        }
+                    ]
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "dup.1pux"
+            with zipfile.ZipFile(p, "w") as zf:
+                zf.writestr("export.data", json.dumps(export_data))
+                zf.writestr("files/doc42__recovery-key.txt", b"WRONG_ITEM_FILE")
+            rep = extract_1pux_summary(p)
+            att = rep["items"][0]["attachments"][0]
+            self.assertFalse(att["existsInZip"])
+            self.assertIsNone(att["zipMember"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -129,11 +129,36 @@ class EndToEndTests(unittest.TestCase):
                 text=True,
             )
 
+            # Verify Vaultwarden compose service uses isolated vaultwarden.env (never .env)
+            compose_yml = (bundle / "docker-compose.yml").read_text(encoding="utf-8")
+            self.assertIn("vaultwarden.env", compose_yml)
+            self.assertNotIn("- .env\n", compose_yml)
+
             env_file = bundle / ".env"
             env_file.write_text(
                 f"VW_DATA_DIR={vw_data}\n"
                 f"BACKUP_LOCAL_DIR={local_bak}\n"
                 "BACKUP_PASSPHRASE=e2e-strong-passphrase\n"
+                "BACKUP_RETENTION_DAYS=30\n",
+                encoding="utf-8",
+            )
+
+            # Without ALLOW_ROOT_FS_BACKUP=true on root '/', local_mount refuses to silently fill '/'
+            fail_root_res = subprocess.run(
+                ["bash", str(bundle / "scripts/backup_runner.sh")],
+                env=dict(os.environ, ENV_FILE=str(env_file)),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(fail_root_res.returncode, 0)
+            self.assertIn("BACKUP_FAILED", fail_root_res.stderr)
+
+            # With explicit ALLOW_ROOT_FS_BACKUP=true (in test sandbox) backup completes cleanly
+            env_file.write_text(
+                f"VW_DATA_DIR={vw_data}\n"
+                f"BACKUP_LOCAL_DIR={local_bak}\n"
+                "BACKUP_PASSPHRASE=e2e-strong-passphrase\n"
+                "ALLOW_ROOT_FS_BACKUP=true\n"
                 "BACKUP_RETENTION_DAYS=30\n",
                 encoding="utf-8",
             )
@@ -305,11 +330,34 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(active_items[0]["login"]["totp"], "SECRET_TOTP")
             self.assertEqual(after_state["folders"][0]["name"], "Dev")
 
-            # Also verify onepux_attach.py --apply matches cleanly when winner title matches "GitHub"
+            # Verify onepux_attach.py requires explicit attach_plan.json generated during dry-run
             active_items[0]["name"] = "GitHub"
             state_path.write_text(json.dumps(after_state), encoding="utf-8")
+            attach_plan_path = base / "attach_plan.json"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/onepux_attach.py"),
+                    "--1pux",
+                    str(onepux_path),
+                    "--out",
+                    str(attach_plan_path),
+                ],
+                env=bw_env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
             att_res = subprocess.run(
-                [sys.executable, str(ROOT / "tools/onepux_attach.py"), "--1pux", str(onepux_path), "--apply"],
+                [
+                    sys.executable,
+                    str(ROOT / "tools/onepux_attach.py"),
+                    "--1pux",
+                    str(onepux_path),
+                    "--plan",
+                    str(attach_plan_path),
+                    "--apply",
+                ],
                 env=bw_env,
                 check=True,
                 capture_output=True,
@@ -354,6 +402,85 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(saved["backup"], ["local_mount", "rclone_cloud"])
             self.assertEqual(saved["sources"], ["onepassword", "apple_passwords"])
             self.assertTrue((bundle_out / "docker-compose.yml").is_file())
+
+    def test_backup_runner_attempts_second_transport_when_first_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            bundle = base / "stack"
+            vw_data = base / "vw-data"
+            vw_data.mkdir()
+            (vw_data / "rsa_key.pem").write_text("PEM", encoding="utf-8")
+            conn = sqlite3.connect(str(vw_data / "db.sqlite3"))
+            conn.execute("CREATE TABLE users (uuid TEXT PRIMARY KEY)")
+            conn.commit()
+            conn.close()
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/stack_cli.py"),
+                    "render",
+                    "--compute",
+                    "docker_host",
+                    "--ingress",
+                    "caddy",
+                    "--backup",
+                    "local_mount",
+                    "--backup",
+                    "rclone_cloud",
+                    "--notify",
+                    "none",
+                    "--domain",
+                    "vault.example.test",
+                    "--var",
+                    f"VW_DATA_DIR={vw_data}",
+                    "--out",
+                    str(bundle),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            # Replace transport #2 with a marker stub to prove it runs even when transport #1 (local_mount) fails
+            marker = base / "second_ran.txt"
+            (bundle / "scripts/backup_rclone_cloud.sh").write_text(
+                f"#!/usr/bin/env bash\necho ok > '{marker}'\n",
+                encoding="utf-8",
+            )
+            os.chmod(bundle / "scripts/backup_rclone_cloud.sh", 0o755)
+            env_file = bundle / ".env"
+            env_file.write_text(
+                f"VW_DATA_DIR={vw_data}\n"
+                "BACKUP_LOCAL_DIR=/var/backups/unmounted-usb\n"
+                "BACKUP_MOUNT_POINT=/nonexistent-usb-mount\n"
+                "BACKUP_PASSPHRASE=pass\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                ["bash", str(bundle / "scripts/backup_runner.sh")],
+                env=dict(os.environ, ENV_FILE=str(env_file)),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertTrue(marker.is_file(), "Second backup transport did not run after local_mount failed")
+            self.assertIn("failed=(backup_local_mount.sh) ok=(backup_rclone_cloud.sh)", res.stderr)
+
+    def test_onepux_attach_blocks_shared_org_items_from_title_matching(self) -> None:
+        from tools.onepux_attach import plan_attachment_uploads
+
+        onepux_rep = {
+            "items": [
+                {
+                    "title": "Shared Account",
+                    "attachments": [{"documentId": "d1", "fileName": "secret.pdf", "zipMember": "files/d1__secret.pdf", "existsInZip": True}],
+                }
+            ]
+        }
+        bw_items = [{"id": "org-item", "name": "Shared Account", "organizationId": "org-1", "attachments": []}]
+        plan = plan_attachment_uploads(onepux_rep, bw_items)
+        self.assertEqual(plan["counts"]["to_upload"], 0)
+        self.assertEqual(plan["counts"]["needs_manual_review"], 1)
+        self.assertEqual(plan["needs_manual_review"][0]["reason"], "org_item_requires_explicit_item_id")
 
 
 if __name__ == "__main__":

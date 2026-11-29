@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shared Vaultwarden encrypted backup runner.
-# Performs an atomic SQLite online snapshot + tar + AES-256 encryption, then calls
-# every enabled backup transport and notify adapter.
+# Performs an atomic SQLite online snapshot + manifest checksums + AES-256 encryption,
+# and attempts every configured backup transport independently before reporting status.
 set -euo pipefail
 umask 077
 
@@ -43,7 +43,7 @@ notify() {
 }
 
 on_err() {
-  notify "FAILED" "Vaultwarden backup $STAMP failed on $(hostname)"
+  notify "FAILED" "Vaultwarden backup $STAMP failed while staging on $(hostname)"
 }
 trap on_err ERR
 
@@ -52,28 +52,56 @@ if [[ ! -f "$VW_DATA_DIR/db.sqlite3" ]]; then
   exit 1
 fi
 
-# Consistent hot snapshot using sqlite3 .backup
+# Consistent hot SQLite snapshot via .backup
 sqlite3 "$VW_DATA_DIR/db.sqlite3" ".backup '$STAGE_RUN/db.sqlite3'"
 
-# Copy attachments, rsa keys, sends, config.json, icon_cache if present
+# Snapshot keys, config, sends, and attachments right after DB snapshot
 for item in attachments sends rsa_key.pem rsa_key.pub.pem config.json; do
   if [[ -e "$VW_DATA_DIR/$item" ]]; then
     cp -a "$VW_DATA_DIR/$item" "$STAGE_RUN/"
   fi
 done
 
-umask 077
+# Record portable SHA-256 manifest of staged files for restore verification
+python3 - "$STAGE_RUN" <<'PY'
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+lines = []
+for p in sorted(root.rglob("*")):
+    if p.is_file() and p.name != "manifest.sha256":
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()
+        lines.append(f"{digest}  {p.relative_to(root).as_posix()}")
+(root / "manifest.sha256").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+PY
+
 tar -C "$STAGE_RUN" -czf - . | \
   openssl enc -aes-256-cbc -salt -pbkdf2 -iter 600000 \
     -pass env:BACKUP_PASSPHRASE -out "$ARCHIVE_PATH"
 
 BYTES="$(wc -c < "$ARCHIVE_PATH" | tr -d ' ')"
 
+trap - ERR
 cd "$SCRIPT_DIR"
+FAILED_TRANSPORTS=()
+SUCCEEDED_TRANSPORTS=()
+
 for transport in "${TRANSPORTS[@]}"; do
+  set +e
   "$transport" "$ARCHIVE_PATH" "$STAMP"
+  rc=$?
+  set -e
+  if [[ $rc -eq 0 ]]; then
+    SUCCEEDED_TRANSPORTS+=("$(basename "$transport")")
+  else
+    FAILED_TRANSPORTS+=("$(basename "$transport")")
+  fi
 done
 
-rm -f "$ARCHIVE_PATH"
-notify "OK" "Vaultwarden backup $STAMP complete (${BYTES} bytes)"
-echo "BACKUP_COMPLETE stamp=$STAMP bytes=$BYTES"
+if [[ ${#FAILED_TRANSPORTS[@]} -gt 0 ]]; then
+  notify "FAILED" "Vaultwarden backup $STAMP partial/failed: failed=(${FAILED_TRANSPORTS[*]}) ok=(${SUCCEEDED_TRANSPORTS[*]:-none}) bytes=$BYTES"
+  echo "BACKUP_FAILED stamp=$STAMP failed=(${FAILED_TRANSPORTS[*]}) ok=(${SUCCEEDED_TRANSPORTS[*]:-none})" >&2
+  exit 1
+fi
+
+notify "OK" "Vaultwarden backup $STAMP complete (${BYTES} bytes) -> (${SUCCEEDED_TRANSPORTS[*]})"
+echo "BACKUP_COMPLETE stamp=$STAMP bytes=$BYTES transports=(${SUCCEEDED_TRANSPORTS[*]})"

@@ -131,7 +131,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     if notify == "resend":
         extra_vars["NOTIFY_EMAIL"] = _prompt_optional_var("Alert email (NOTIFY_TO)", "admin@example.com")
     elif notify == "webhook":
-        extra_vars["WEBHOOK_URL"] = _prompt_optional_var("Webhook URL", "https://example.invalid/webhook")
+        print("Note: WEBHOOK_URL is a secret and will NOT be saved in stack.json; set it in host .env on deploy.")
 
     cfg = {
         "domain": domain,

@@ -156,7 +156,6 @@ def render_bundle(
         "TZ": "UTC",
         "RCLONE_REMOTE": "gdrive:Vaultwarden-backups",
         "NOTIFY_EMAIL": "admin@example.com",
-        "WEBHOOK_URL": "https://example.invalid/webhook",
         "VM_ID": "102",
         "VM_CORES": "2",
         "VM_MEM_MB": "2048",
@@ -177,6 +176,7 @@ def render_bundle(
     written: list[str] = []
     common_files = (
         ("docker-compose.base.yml.tmpl", "docker-compose.yml", False),
+        ("vaultwarden.env.example.tmpl", "vaultwarden.env.example", False),
         ("env.example.tmpl", ".env.example", False),
         ("backup_runner.sh.tmpl", "scripts/backup_runner.sh", True),
     )

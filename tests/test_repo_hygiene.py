@@ -31,39 +31,47 @@ class RepoHygieneTests(unittest.TestCase):
     def test_security_evaluator_and_workspace_hygiene(self) -> None:
         ok_checks = evaluate_endpoint_responses(
             alive_status=200,
-            config_json={"signupsAllowed": False},
+            config_json={"settings": {"disableUserRegistration": True}},
             admin_status=403,
-            register_status=403,
+            register_status=400,
         )
         self.assertTrue(all(c["ok"] for c in ok_checks))
 
         bad_checks = evaluate_endpoint_responses(
             alive_status=200,
-            config_json={"signupsAllowed": True},
+            config_json={"settings": {"disableUserRegistration": False}},
             admin_status=200,
             register_status=200,
         )
         self.assertFalse(all(c["ok"] for c in bad_checks))
 
-        inferred_ok = evaluate_endpoint_responses(
+        # Generic 404 without disableUserRegistration evidence MUST report unverified (ok=False)
+        unverified = evaluate_endpoint_responses(
             alive_status=200,
             config_json={},
             admin_status=404,
-            register_status=400,
-            register_body='{"message":"Registration not allowed."}',
+            register_status=404,
+            register_body="",
         )
-        self.assertTrue(all(c["ok"] for c in inferred_ok))
+        sig_chk = next(c for c in unverified if c["check"] == "signups_disabled")
+        self.assertFalse(sig_chk["ok"])
+        self.assertEqual(sig_chk["status"], "unverified")
 
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             self.assertEqual(check_local_hygiene(ws), [])
             (ws / ".env.example").write_text("OK=1\n", encoding="utf-8")
+            (ws / "vaultwarden.env.example").write_text("OK=1\n", encoding="utf-8")
             self.assertEqual(check_local_hygiene(ws), [])
             (ws / ".bw_session_user").write_text("SECRET", encoding="utf-8")
             (ws / "export.1pux").write_text("ZIP", encoding="utf-8")
+            (ws / "vaultwarden.env").write_text("DOMAIN=x\n", encoding="utf-8")
             (ws / "audit_partner_report.json").write_text("{}", encoding="utf-8")
             findings = check_local_hygiene(ws)
-            self.assertEqual(sorted(findings), [".bw_session_user", "audit_partner_report.json", "export.1pux"])
+            self.assertEqual(
+                sorted(findings),
+                [".bw_session_user", "audit_partner_report.json", "export.1pux", "vaultwarden.env"],
+            )
 
     def test_no_secrets_or_private_ips_in_repo(self) -> None:
         secret_patterns = (

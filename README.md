@@ -107,9 +107,9 @@ python3 tools/stack_cli.py render \
   --backup rclone_cloud \
   --notify resend \
   --domain vault.example.com \
-  --out ./out/my-vault
+  --out ./out/stack
 
-# 3. Deploy out/my-vault on your host, then verify endpoint security
+# 3. Deploy out/stack on your host (vaultwarden.env + .env), then verify endpoint security
 python3 tools/security_check.py --url https://vault.example.com
 
 # 4. After importing via mobile CXP + 1Password .1pux, audit using an isolated CLI dir
@@ -120,7 +120,9 @@ export BW_SESSION="$(bw login user@example.com --raw)"
 python3 tools/vault_audit.py --out audit_report.json
 python3 tools/vault_plan.py --audit audit_report.json --out migration_plan.json
 python3 tools/vault_apply.py --plan migration_plan.json           # dry-run first!
-python3 tools/vault_apply.py --plan migration_plan.json --apply   # apply after review
+python3 tools/vault_apply.py --plan migration_plan.json --apply   # verifies write before trashing!
+python3 tools/onepux_attach.py --1pux my.1pux --out attach_plan.json
+python3 tools/onepux_attach.py --1pux my.1pux --plan attach_plan.json --apply
 
 # 5. Clean up temporary session immediately
 bw logout && unset BW_SESSION BITWARDENCLI_APPDATA_DIR && rm -rf /tmp/bw-user1

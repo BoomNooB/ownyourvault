@@ -26,16 +26,24 @@ def build_audit_report(raw_items: list[dict[str, Any]], folders: dict[str, str])
     by_title = Counter(r["name"].strip().lower() for r in rows if r["name"].strip())
     dup_titles = {k: v for k, v in sorted(by_title.items()) if v > 1}
 
-    exact_buckets: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
+    exact_buckets: dict[tuple[str, tuple[str, ...], str, str, str], list[str]] = defaultdict(list)
     for r in rows:
         if r["has_password"] and r["hosts"]:
-            scope = r["organizationId"] or "personal"
+            org_scope = r["organizationId"] or "personal"
+            col_scope = tuple(sorted(r["collectionIds"]))
             for host in r["hosts"]:
-                key = (scope, host, r["username_hash"] or "NOUSER", r["password_hash"] or "NOPW")
+                key = (org_scope, col_scope, host, r["username_hash"] or "NOUSER", r["password_hash"] or "NOPW")
                 exact_buckets[key].append(r["id"])
 
     duplicate_groups = [
-        {"scope": k[0], "host": k[1], "username_hash": k[2], "password_hash": k[3], "itemIds": sorted(set(ids))}
+        {
+            "scope": k[0],
+            "collections": list(k[1]),
+            "host": k[2],
+            "username_hash": k[3],
+            "password_hash": k[4],
+            "itemIds": sorted(set(ids)),
+        }
         for k, ids in sorted(exact_buckets.items())
         if len(set(ids)) > 1
     ]
