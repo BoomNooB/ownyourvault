@@ -137,4 +137,4 @@ python3 tools/backup_verify.py --archive ./backups/vaultwarden-20261129.tar.gz.e
 python3 -m unittest discover -s tests -v
 ```
 
-All adapters, template rendering combinations, `.1pux` parsing, redacted audit/plan deduplication, backup decryption verification, and markdown link/privacy invariants run without external dependencies. See [`CONTRIBUTING.md`](CONTRIBUTING.md) to add new adapters and [`SECURITY.md`](SECURITY.md) for our safety model.
+All adapters, template rendering combinations, `.1pux` parsing, redacted audit/plan deduplication, backup decryption verification, and markdown link/privacy invariants run without external dependencies. See [`docs/PITFALLS.md`](docs/PITFALLS.md) for real-world migration traps and fixes, [`CONTRIBUTING.md`](CONTRIBUTING.md) to add new adapters, and [`SECURITY.md`](SECURITY.md) for our safety model.

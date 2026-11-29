@@ -17,7 +17,7 @@ Optional starting preferences (ask me about anything left blank):
 - Target domain (e.g. `vault.example.com`): <DOMAIN OR BLANK>
 - Accounts to migrate (single user vs family/partner): <ACCOUNTS OR BLANK>
 
-Follow [`AGENTS.md`](AGENTS.md) strictly. Reuse scripts under [`tools/`](tools/) and adapters under [`adapters/`](adapters/) instead of rewriting ad-hoc YAML, shell backups, or custom Vaultwarden scripts. Work step by step, stop for human approval before destructive or interactive steps, and never write plaintext secrets, tokens, or unredacted exports to files or terminal output.
+Follow [`AGENTS.md`](AGENTS.md) and review [`docs/PITFALLS.md`](docs/PITFALLS.md) strictly. Reuse scripts under [`tools/`](tools/) and adapters under [`adapters/`](adapters/) instead of rewriting ad-hoc YAML, shell backups, or custom Vaultwarden scripts. Work step by step, stop for human approval before destructive or interactive steps, and never write plaintext secrets, tokens, or unredacted exports to files or terminal output.
 
 First command to run immediately: `python3 tools/doctor.py` and `python3 tools/stack_cli.py list`.
 

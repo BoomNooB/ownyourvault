@@ -101,7 +101,7 @@ Fix any failed check before importing real passwords.
 
 ## Step 5 — Migrate Your Passwords, Passkeys & Attachments
 
-See [`SOURCE_LIMITATIONS.md`](SOURCE_LIMITATIONS.md) first so nothing is lost:
+See [`SOURCE_LIMITATIONS.md`](SOURCE_LIMITATIONS.md) and [`PITFALLS.md`](PITFALLS.md) first so nothing is lost (especially setting your self-hosted server URL in the Bitwarden mobile app **before** running mobile CXP!):
 
 1. **Take a host snapshot before bulk imports/cleanup** (Proxmox `qm snapshot ...` or EBS snapshot).
 2. **Mobile CXP first (preserves Passkeys!):**
