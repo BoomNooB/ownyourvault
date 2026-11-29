@@ -137,10 +137,12 @@ python3 tools/vault_apply.py --plan migration_plan.json --apply
 python3 tools/onepux_attach.py --1pux my-export.1pux --out attach_plan.json
 python3 tools/onepux_attach.py --1pux my-export.1pux --plan attach_plan.json --apply
 
-# 3) Reconcile counts BEFORE deleting my-export.1pux (compare archived, with_totp, with_attachments against post-cleanup audit)
+# 3) Verify item-level parity BEFORE deleting my-export.1pux (checks passwords, TOTP hashes, attachment filenames, archived items)
 python3 tools/vault_audit.py --out audit_after.json
+python3 tools/parity_check.py --onepux-report onepux_report.json --audit audit_after.json
+# If you intentionally left legacy archived items behind after inspecting them, re-run with --allow-archived-omitted
 
-# 4) Clean up temporary CLI session & audit artifacts (delete my-export.1pux by exact filename ONLY after parity + off-site restore succeed)
+# 4) Clean up temporary CLI session & audit artifacts (delete my-export.1pux by exact filename ONLY after parity + cron off-site restore succeed)
 bw logout
 unset BW_SESSION BITWARDENCLI_APPDATA_DIR
 rm -rf /tmp/bw-user1 audit_report.json audit_after.json migration_plan.json attach_plan.json

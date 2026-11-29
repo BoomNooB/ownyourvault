@@ -1,9 +1,10 @@
 #!/usr/bin/python3
-"""Plan and upload missing .1pux attachments strictly via reviewed item IDs."""
+"""Plan and upload missing .1pux attachments strictly via SHA-256-bound itemId approvals."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,7 @@ def plan_attachment_uploads(
     onepux_report: dict[str, Any],
     bw_items: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Match .1pux attachments strictly against non-shared personal items to build an explicit itemId plan."""
+    """Match .1pux attachments strictly against non-shared personal items and bind each entry to its SHA-256."""
     active = [x for x in bw_items if not x.get("deletedDate")]
     by_title: dict[str, list[dict[str, Any]]] = {}
     for item in active:
@@ -52,17 +53,31 @@ def plan_attachment_uploads(
                 else ("no_unique_title_match" if not all_candidates else "multiple_title_matches")
             )
             for att in atts:
-                unmatched.append({"sourceTitle": src.get("title"), "fileName": att["fileName"], "reason": reason})
+                unmatched.append(
+                    {
+                        "sourceTitle": src.get("title"),
+                        "fileName": att["fileName"],
+                        "documentId": att.get("documentId"),
+                        "zipMember": att.get("zipMember"),
+                        "sha256": att.get("sha256"),
+                        "candidateItemIds": [c["id"] for c in all_candidates],
+                        "reason": reason,
+                    }
+                )
             continue
 
         target = personal_candidates[0]
         existing_names = {a.get("fileName") for a in (target.get("attachments") or []) if a.get("fileName")}
         for att in atts:
-            if not att.get("existsInZip"):
+            if not att.get("existsInZip") or not att.get("sha256"):
                 unmatched.append(
                     {
                         "sourceTitle": src.get("title"),
                         "fileName": att["fileName"],
+                        "documentId": att.get("documentId"),
+                        "zipMember": att.get("zipMember"),
+                        "sha256": att.get("sha256"),
+                        "candidateItemIds": [target["id"]],
                         "reason": "missing_or_ambiguous_in_zip",
                     }
                 )
@@ -77,6 +92,7 @@ def plan_attachment_uploads(
                     "fileName": att["fileName"],
                     "zipMember": att["zipMember"],
                     "documentId": att.get("documentId"),
+                    "sha256": att["sha256"],
                 }
             )
 
@@ -92,9 +108,16 @@ def plan_attachment_uploads(
     }
 
 
+def _safe_basename(name: str) -> str:
+    clean = Path(name).name
+    if clean in ("", ".", ".."):
+        raise SystemExit(f"Unsafe attachment filename in plan: {name!r}")
+    return clean
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build an explicit attach_plan.json (dry-run) or upload approved itemId targets (--apply --plan)."
+        description="Build a SHA-256-bound attach_plan.json (dry-run) or upload approved entries (--apply --plan)."
     )
     parser.add_argument("--1pux", dest="onepux", required=True, help="Path to 1Password .1pux archive")
     parser.add_argument("--out", default="attach_plan.json", help="Output attachment plan JSON in dry-run mode")
@@ -129,28 +152,57 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     active_by_id = {x["id"]: x for x in bw_items if not x.get("deletedDate")}
-    for entry in uploads:
-        target = active_by_id.get(entry.get("itemId", ""))
-        if not target:
-            raise SystemExit(f"Approved target itemId {entry.get('itemId')!r} not found or deleted")
-        if target.get("organizationId") and not entry.get("allowSharedItem"):
-            raise SystemExit(
-                f"Refusing upload to shared Org item {target['id']} ({target.get('name')!r}) unless allowSharedItem=true in plan"
-            )
+    staged_blobs: list[tuple[str, str, bytes]] = []
+    skipped_already = 0
+
+    with zipfile.ZipFile(args.onepux, "r") as zf:
+        names = set(zf.namelist())
+        for entry in uploads:
+            target = active_by_id.get(entry.get("itemId", ""))
+            if not target:
+                raise SystemExit(f"Approved target itemId {entry.get('itemId')!r} not found or deleted")
+            if target.get("organizationId") and entry.get("allowSharedItem") is not True:
+                raise SystemExit(
+                    f"Refusing upload to shared Org item {target['id']} ({target.get('name')!r}) "
+                    "unless allowSharedItem is JSON boolean true"
+                )
+            safe_name = _safe_basename(entry.get("fileName") or "")
+            existing_names = {a.get("fileName") for a in (target.get("attachments") or []) if a.get("fileName")}
+            if safe_name in existing_names:
+                skipped_already += 1
+                continue
+            member = entry.get("zipMember") or ""
+            expected_sha = entry.get("sha256")
+            if not expected_sha:
+                raise SystemExit(f"Missing required sha256 in plan entry for {safe_name!r}")
+            if member not in names:
+                raise SystemExit(f"ZIP member missing in {args.onepux}: {member!r}")
+            blob = zf.read(member)
+            actual_sha = hashlib.sha256(blob).hexdigest()
+            if actual_sha != expected_sha:
+                raise SystemExit(
+                    f"SHA-256 mismatch for {member!r}: plan={expected_sha[:12]} archive={actual_sha[:12]}"
+                )
+            staged_blobs.append((target["id"], safe_name, blob))
+
+    if not staged_blobs:
+        print(f"UPLOADED_ATTACHMENTS count=0 skipped_already_present={skipped_already}")
+        return 0
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="vw-att-"))
     os.chmod(tmp_dir, 0o700)
     try:
-        with zipfile.ZipFile(args.onepux, "r") as zf:
-            for idx, entry in enumerate(uploads):
-                out_file = tmp_dir / f"{idx}_{Path(entry['fileName']).name}"
-                out_file.write_bytes(zf.read(entry["zipMember"]))
-                run_bw(
-                    ["create", "attachment", "--file", str(out_file), "--itemid", entry["itemId"]],
-                    session=session,
-                )
+        for idx, (item_id, safe_name, blob) in enumerate(staged_blobs):
+            slot_dir = tmp_dir / str(idx)
+            slot_dir.mkdir()
+            os.chmod(slot_dir, 0o700)
+            out_file = slot_dir / safe_name
+            fd = os.open(out_file, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(blob)
+            run_bw(["create", "attachment", "--file", str(out_file), "--itemid", item_id], session=session)
         run_bw(["sync"], session=session)
-        print(f"UPLOADED_ATTACHMENTS count={len(uploads)}")
+        print(f"UPLOADED_ATTACHMENTS count={len(staged_blobs)} skipped_already_present={skipped_already}")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return 0

@@ -21,16 +21,22 @@ FORBIDDEN_WORKSPACE_PATTERNS = (
     "bw-appdata*",
     "*_report.json",
     "*_plan.json",
+    "audit_after.json",
+    "audit_*_after.json",
 )
 
 
 def check_local_hygiene(workspace: Path) -> list[str]:
-    """Return paths matching leftover sensitive exports, sessions, or raw env files."""
+    """Recursively scan workspace (excluding .git) for leftover secrets, sessions, exports, or reports."""
     findings: list[str] = []
     for pattern in FORBIDDEN_WORKSPACE_PATTERNS:
-        for p in sorted(workspace.glob(pattern)):
-            if not p.name.endswith(".example"):
-                findings.append(str(p.relative_to(workspace)))
+        for p in workspace.rglob(pattern):
+            rel_parts = p.relative_to(workspace).parts
+            if ".git" in rel_parts or "__pycache__" in rel_parts:
+                continue
+            if p.name.endswith(".example"):
+                continue
+            findings.append(p.relative_to(workspace).as_posix())
     return sorted(set(findings))
 
 
@@ -57,6 +63,7 @@ def evaluate_endpoint_responses(
     alive_status: int,
     config_json: dict[str, Any] | None,
     admin_status: int,
+    admin_body: str = "",
     register_status: int | None = None,
     register_body: str = "",
 ) -> list[dict[str, Any]]:
@@ -99,8 +106,15 @@ def evaluate_endpoint_responses(
         }
     )
 
-    admin_ok = admin_status in (401, 403, 404)
-    checks.append({"check": "admin_locked_or_disabled", "ok": admin_ok, "detail": f"status={admin_status}"})
+    admin_disabled_page = admin_status == 200 and "admin panel is disabled" in (admin_body or "").lower()
+    admin_ok = admin_status in (401, 403, 404) or admin_disabled_page
+    checks.append(
+        {
+            "check": "admin_locked_or_disabled",
+            "ok": admin_ok,
+            "detail": f"status={admin_status} disabled_page={admin_disabled_page}",
+        }
+    )
     return checks
 
 
@@ -125,7 +139,7 @@ def run_security_check(url: str | None, workspace: Path) -> dict[str, Any]:
             alive_code, _ = _fetch_status_and_body(f"{base}/alive")
             cfg_code, cfg_body = _fetch_status_and_body(f"{base}/api/config")
             cfg_json = json.loads(cfg_body) if cfg_code == 200 else None
-            admin_code, _ = _fetch_status_and_body(f"{base}/admin")
+            admin_code, admin_body = _fetch_status_and_body(f"{base}/admin")
             reg_code, reg_body = _fetch_status_and_body(
                 f"{base}/identity/accounts/register/send-verification-email",
                 method="POST",
@@ -137,6 +151,7 @@ def run_security_check(url: str | None, workspace: Path) -> dict[str, Any]:
                     alive_status=alive_code,
                     config_json=cfg_json,
                     admin_status=admin_code,
+                    admin_body=admin_body,
                     register_status=reg_code,
                     register_body=reg_body,
                 )

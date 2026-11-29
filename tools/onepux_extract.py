@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 import zipfile
@@ -41,22 +42,25 @@ def extract_1pux_summary(archive_path: Path, attachments_out: Path | None = None
                     if is_archived:
                         counts["archived"] += 1
 
-                    has_totp = False
+                    totp_raw: str | None = None
                     for lf in details.get("loginFields") or []:
                         val = lf.get("value")
-                        if lf.get("designation") == "totp" or (isinstance(val, dict) and val.get("totp")):
-                            has_totp = True
+                        if lf.get("designation") == "totp" and isinstance(val, str) and val:
+                            totp_raw = val
+                        elif isinstance(val, dict) and val.get("totp"):
+                            totp_raw = str(val["totp"])
                     doc_candidates: list[dict[str, Any]] = []
                     if isinstance(details.get("documentAttributes"), dict):
                         doc_candidates.append(details["documentAttributes"])
                     for sec in details.get("sections") or []:
                         for f in sec.get("fields") or []:
                             val = f.get("value") or {}
-                            if isinstance(val, dict) and val.get("totp"):
-                                has_totp = True
+                            if isinstance(val, dict) and val.get("totp") and not totp_raw:
+                                totp_raw = str(val["totp"])
                             doc = val.get("documentAttributes") if isinstance(val, dict) else None
                             if isinstance(doc, dict):
                                 doc_candidates.append(doc)
+                    has_totp = bool(totp_raw)
                     if has_totp:
                         counts["with_totp"] += 1
 
@@ -79,24 +83,32 @@ def extract_1pux_summary(archive_path: Path, attachments_out: Path | None = None
                                 elif len(id_matches) > 1:
                                     ambiguous = True
                             exists = zip_member is not None and zip_member in names
+                            blob = zf.read(zip_member) if exists and zip_member is not None else None
+                            sha256 = hashlib.sha256(blob).hexdigest() if blob is not None else None
                             att = {
                                 "documentId": doc_id or None,
                                 "fileName": file_name,
                                 "zipMember": zip_member,
                                 "existsInZip": exists,
                                 "ambiguous": ambiguous,
+                                "sha256": sha256,
                                 "byteSize": doc.get("decryptedSize"),
                             }
                             item_attachments.append(att)
                             attachment_files.append({"itemTitle": overview.get("title"), **att})
-                            if attachments_out and exists and zip_member is not None:
-                                attachments_out.mkdir(parents=True, exist_ok=True)
+                            if attachments_out and blob is not None:
                                 base_name = Path(file_name).name
+                                if base_name in ("", ".", ".."):
+                                    raise ValueError(f"Unsafe attachment filename in archive: {file_name!r}")
+                                attachments_out.mkdir(parents=True, exist_ok=True)
+                                os.chmod(attachments_out, 0o700)
                                 target = attachments_out / base_name
                                 if target.exists():
                                     prefix = str(doc_id or item.get("uuid") or "dup")[:8]
                                     target = attachments_out / f"{prefix}_{base_name}"
-                                target.write_bytes(zf.read(zip_member))
+                                fd = os.open(target, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+                                with os.fdopen(fd, "wb") as fh:
+                                    fh.write(blob)
 
                     if item_attachments:
                         counts["with_attachments"] += 1
@@ -112,6 +124,7 @@ def extract_1pux_summary(archive_path: Path, attachments_out: Path | None = None
                             "archived": is_archived,
                             "urls": [u.get("url") for u in (overview.get("urls") or []) if u.get("url")],
                             "has_totp": has_totp,
+                            "totp_hash": _short_hash(totp_raw),
                             "password_hash": _short_hash(pw),
                             "attachments": item_attachments,
                         }
@@ -135,7 +148,10 @@ def main(argv: list[str] | None = None) -> int:
     report = extract_1pux_summary(Path(args.onepux), attachments_out=att_dir)
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    fd = os.open(out_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
+        f.write("\n")
     print(json.dumps(report["counts"]))
     return 0
 

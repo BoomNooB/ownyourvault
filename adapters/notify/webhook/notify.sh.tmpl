@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
 # Notification transport: generic JSON webhook (Slack/Discord-compatible fields).
-# Reads WEBHOOK_URL strictly from host .env at runtime (never baked into rendered files).
+# Loads host .env automatically when run standalone; never bakes WEBHOOK_URL into rendered files.
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STACK_DIR="$(dirname "$SCRIPT_DIR")"
+ENV_FILE="${ENV_FILE:-$STACK_DIR/.env}"
+if [[ -f "$ENV_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+fi
 
 STATUS="${1:-INFO}"
 MSG="${2:-Vaultwarden backup update}"

@@ -56,7 +56,7 @@ if cmd == "create":
         for item in state["items"]:
             if item["id"] == item_id:
                 atts = item.setdefault("attachments", [])
-                atts.append({"id": f"att-{len(atts)+1}", "fileName": fpath.name.split("_", 1)[1]})
+                atts.append({"id": f"att-{len(atts)+1}", "fileName": fpath.name})
         state_file.write_text(json.dumps(state), encoding="utf-8")
         print(json.dumps({"ok": True}))
         sys.exit(0)
@@ -90,15 +90,17 @@ class EndToEndTests(unittest.TestCase):
             bundle = base / "stack"
             vw_data = base / "vw-data"
             local_bak = base / "local-backups"
-            (vw_data / "attachments").mkdir(parents=True)
+            (vw_data / "attachments" / "c1").mkdir(parents=True)
             (vw_data / "rsa_key.pem").write_text("PEM-FIXTURE", encoding="utf-8")
-            (vw_data / "attachments" / "secret-doc.txt").write_text("payload", encoding="utf-8")
+            (vw_data / "attachments" / "c1" / "att1").write_text("payload", encoding="utf-8")
 
             conn = sqlite3.connect(str(vw_data / "db.sqlite3"))
             conn.execute("CREATE TABLE users (uuid TEXT PRIMARY KEY)")
             conn.execute("CREATE TABLE ciphers (uuid TEXT PRIMARY KEY)")
+            conn.execute("CREATE TABLE attachments (id TEXT PRIMARY KEY, cipher_uuid TEXT)")
             conn.execute("INSERT INTO users VALUES ('u1')")
             conn.execute("INSERT INTO ciphers VALUES ('c1'), ('c2'), ('c3')")
+            conn.execute("INSERT INTO attachments VALUES ('att1', 'c1')")
             conn.commit()
             conn.close()
 
@@ -367,6 +369,49 @@ class EndToEndTests(unittest.TestCase):
             final_state = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(final_state["items"][1]["attachments"][0]["fileName"], "gh-backup-codes.txt")
 
+            # Re-running the same plan is idempotent (skips already-present attachments instead of duplicating)
+            rerun_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/onepux_attach.py"),
+                    "--1pux",
+                    str(onepux_path),
+                    "--plan",
+                    str(attach_plan_path),
+                    "--apply",
+                ],
+                env=bw_env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("UPLOADED_ATTACHMENTS count=0 skipped_already_present=1", rerun_res.stdout)
+            self.assertEqual(len(json.loads(state_path.read_text(encoding="utf-8"))["items"][1]["attachments"]), 1)
+
+            # Tampered SHA-256 in plan must abort before uploading
+            tampered_plan = json.loads(attach_plan_path.read_text(encoding="utf-8"))
+            tampered_plan["uploads"][0]["sha256"] = "0" * 64
+            (final_state["items"][1]["attachments"]).clear()
+            state_path.write_text(json.dumps(final_state), encoding="utf-8")
+            tampered_path = base / "tampered_attach_plan.json"
+            tampered_path.write_text(json.dumps(tampered_plan), encoding="utf-8")
+            bad_sha_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/onepux_attach.py"),
+                    "--1pux",
+                    str(onepux_path),
+                    "--plan",
+                    str(tampered_path),
+                    "--apply",
+                ],
+                env=bw_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_sha_res.returncode, 0)
+            self.assertIn("SHA-256 mismatch", bad_sha_res.stderr)
+
     def test_doctor_and_interactive_init_wizard(self) -> None:
         doc_res = subprocess.run(
             [sys.executable, str(ROOT / "tools/doctor.py"), "--json"],
@@ -472,7 +517,15 @@ class EndToEndTests(unittest.TestCase):
             "items": [
                 {
                     "title": "Shared Account",
-                    "attachments": [{"documentId": "d1", "fileName": "secret.pdf", "zipMember": "files/d1__secret.pdf", "existsInZip": True}],
+                    "attachments": [
+                        {
+                            "documentId": "d1",
+                            "fileName": "secret.pdf",
+                            "zipMember": "files/d1__secret.pdf",
+                            "sha256": "abc",
+                            "existsInZip": True,
+                        }
+                    ],
                 }
             ]
         }
@@ -481,6 +534,51 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(plan["counts"]["to_upload"], 0)
         self.assertEqual(plan["counts"]["needs_manual_review"], 1)
         self.assertEqual(plan["needs_manual_review"][0]["reason"], "org_item_requires_explicit_item_id")
+
+    def test_backup_local_mount_rejects_local_dir_outside_mountpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            bundle = base / "stack"
+            mount_dir = base / "fake-usb"
+            local_dir = base / "root-disk-dir"
+            mount_dir.mkdir()
+            local_dir.mkdir()
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/stack_cli.py"),
+                    "render",
+                    "--compute",
+                    "docker_host",
+                    "--ingress",
+                    "caddy",
+                    "--backup",
+                    "local_mount",
+                    "--notify",
+                    "none",
+                    "--domain",
+                    "vault.example.test",
+                    "--out",
+                    str(bundle),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            fake_archive = base / "vaultwarden-20261129.tar.gz.enc"
+            fake_archive.write_bytes(b"enc")
+            res = subprocess.run(
+                ["bash", str(bundle / "scripts/backup_local_mount.sh"), str(fake_archive), "20261129T000000Z"],
+                env=dict(
+                    os.environ,
+                    BACKUP_MOUNT_POINT=str(mount_dir),
+                    BACKUP_LOCAL_DIR=str(local_dir),
+                    ALLOW_ROOT_FS_BACKUP="true",
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(list(local_dir.glob("*.enc")), [])
 
 
 if __name__ == "__main__":

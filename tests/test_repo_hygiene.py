@@ -37,6 +37,25 @@ class RepoHygieneTests(unittest.TestCase):
         )
         self.assertTrue(all(c["ok"] for c in ok_checks))
 
+        # Disabled /admin with ADMIN_TOKEN unset returns HTTP 200 "admin panel is disabled"
+        tunnel_ok = evaluate_endpoint_responses(
+            alive_status=200,
+            config_json={"settings": {"disableUserRegistration": True}},
+            admin_status=200,
+            admin_body="The admin panel is disabled, please configure the 'ADMIN_TOKEN' variable to enable it.",
+            register_status=400,
+        )
+        self.assertTrue(all(c["ok"] for c in tunnel_ok))
+
+        bad_admin = evaluate_endpoint_responses(
+            alive_status=200,
+            config_json={"settings": {"disableUserRegistration": True}},
+            admin_status=200,
+            admin_body="<form>Enter admin token</form>",
+            register_status=400,
+        )
+        self.assertFalse(next(c for c in bad_admin if c["check"] == "admin_locked_or_disabled")["ok"])
+
         bad_checks = evaluate_endpoint_responses(
             alive_status=200,
             config_json={"settings": {"disableUserRegistration": False}},
@@ -63,14 +82,16 @@ class RepoHygieneTests(unittest.TestCase):
             (ws / ".env.example").write_text("OK=1\n", encoding="utf-8")
             (ws / "vaultwarden.env.example").write_text("OK=1\n", encoding="utf-8")
             self.assertEqual(check_local_hygiene(ws), [])
+            (ws / "out" / "stack").mkdir(parents=True)
+            (ws / "out" / "stack" / ".env").write_text("SECRET=1\n", encoding="utf-8")
             (ws / ".bw_session_user").write_text("SECRET", encoding="utf-8")
             (ws / "export.1pux").write_text("ZIP", encoding="utf-8")
             (ws / "vaultwarden.env").write_text("DOMAIN=x\n", encoding="utf-8")
-            (ws / "audit_partner_report.json").write_text("{}", encoding="utf-8")
+            (ws / "audit_after.json").write_text("{}", encoding="utf-8")
             findings = check_local_hygiene(ws)
             self.assertEqual(
                 sorted(findings),
-                [".bw_session_user", "audit_partner_report.json", "export.1pux", "vaultwarden.env"],
+                [".bw_session_user", "audit_after.json", "export.1pux", "out/stack/.env", "vaultwarden.env"],
             )
 
     def test_no_secrets_or_private_ips_in_repo(self) -> None:

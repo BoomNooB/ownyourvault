@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import sqlite3
@@ -19,6 +20,8 @@ class BackupVerifyTests(unittest.TestCase):
         passphrase: str,
         *,
         include_rsa: bool = True,
+        include_manifest: bool = True,
+        include_attachments_table: bool = True,
         attachment_file: bool = True,
         db_attachment_row: bool = False,
     ) -> Path:
@@ -34,14 +37,22 @@ class BackupVerifyTests(unittest.TestCase):
         conn.execute("CREATE TABLE users (uuid TEXT PRIMARY KEY)")
         conn.execute("CREATE TABLE ciphers (uuid TEXT PRIMARY KEY)")
         conn.execute("CREATE TABLE folders (uuid TEXT PRIMARY KEY)")
-        conn.execute("CREATE TABLE attachments (id TEXT PRIMARY KEY, cipher_uuid TEXT)")
+        if include_attachments_table:
+            conn.execute("CREATE TABLE attachments (id TEXT PRIMARY KEY, cipher_uuid TEXT)")
         conn.execute("INSERT INTO users VALUES ('u1')")
         conn.execute("INSERT INTO ciphers VALUES ('c1'), ('c2')")
         conn.execute("INSERT INTO folders VALUES ('f1')")
-        if db_attachment_row:
+        if include_attachments_table and db_attachment_row:
             conn.execute("INSERT INTO attachments VALUES ('att1', 'c1')")
         conn.commit()
         conn.close()
+
+        if include_manifest:
+            lines = []
+            for p in sorted(stage.rglob("*")):
+                if p.is_file():
+                    lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(stage).as_posix()}")
+            (stage / "manifest.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
         archive_path = base / "vaultwarden-test.tar.gz.enc"
         tar_path = base / "plain.tar.gz"
@@ -76,6 +87,7 @@ class BackupVerifyTests(unittest.TestCase):
             result = verify_backup_archive(archive, "correct-horse-battery-staple")
             self.assertTrue(result["ok"])
             self.assertEqual(result["sqlite_integrity"], "ok")
+            self.assertGreaterEqual(result["manifest_files_verified"], 3)
             self.assertTrue(result["has_rsa_key"])
             self.assertEqual(result["attachment_files"], 1)
             self.assertEqual(result["counts"]["ciphers"], 2)
@@ -84,12 +96,22 @@ class BackupVerifyTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 verify_backup_archive(archive, "wrong-passphrase")
 
-    def test_missing_rsa_key_or_missing_db_attachment_fails(self) -> None:
+    def test_missing_rsa_key_manifest_or_db_attachment_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             no_rsa = self._build_encrypted_archive(Path(tmp) / "a", "pass123", include_rsa=False)
-            (Path(tmp) / "a").mkdir(exist_ok=True)
             with self.assertRaisesRegex(ValueError, "rsa_key.pem"):
                 verify_backup_archive(no_rsa, "pass123")
+
+            no_manifest = self._build_encrypted_archive(Path(tmp) / "m", "pass123", include_manifest=False)
+            with self.assertRaisesRegex(ValueError, "manifest.sha256"):
+                verify_backup_archive(no_manifest, "pass123")
+            self.assertTrue(verify_backup_archive(no_manifest, "pass123", allow_legacy=True)["ok"])
+
+            no_att_table = self._build_encrypted_archive(
+                Path(tmp) / "t", "pass123", include_attachments_table=False
+            )
+            with self.assertRaisesRegex(ValueError, "attachments"):
+                verify_backup_archive(no_att_table, "pass123")
 
             missing_att = self._build_encrypted_archive(
                 Path(tmp) / "b", "pass123", attachment_file=False, db_attachment_row=True

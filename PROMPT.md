@@ -59,11 +59,14 @@ Repeat **per user account**, strictly isolating each session via `export BITWARD
 4. Run `python3 tools/vault_plan.py --audit audit_<alias>.json --out plan_<alias>.json` (with `--rules rules.json` if created) and review the merge/rename/folder plan with me.
 5. Run `python3 tools/vault_apply.py --plan plan_<alias>.json` (dry-run) first, verify counts (`passkeys_before == passkeys_after`, `duplicate_titles == 0`), ask for approval, then run `python3 tools/vault_apply.py --plan plan_<alias>.json --apply` (which automatically verifies live server passkeys/TOTP after editing BEFORE moving duplicates to Trash). Never use `--permanent` delete.
 6. If migrating 1Password `.1pux` with attachments:
-   - Generate an explicit plan: `python3 tools/onepux_attach.py --1pux <file>.1pux --out attach_plan_<alias>.json`
-   - Review every `itemId` and `needs_manual_review` item (shared Org items never auto-upload unless explicitly approved)
+   - Generate a SHA-256-bound plan: `python3 tools/onepux_attach.py --1pux <file>.1pux --out attach_plan_<alias>.json`
+   - Review every `itemId`, `sha256`, and `needs_manual_review` item (shared Org items require explicit JSON boolean `"allowSharedItem": true`)
    - Upload approved items: `python3 tools/onepux_attach.py --1pux <file>.1pux --plan attach_plan_<alias>.json --apply`
-7. Reconcile parity BEFORE deleting any `.1pux` export: compare `onepux_report_<alias>.json` (`archived`, `with_totp`, `with_attachments`) against a post-cleanup `python3 tools/vault_audit.py --out audit_<alias>_after.json` and resolve any missing archived/TOTP/attachment items.
-8. Log out and clear CLI session/audit artifacts (`bw logout && rm -rf /tmp/bw-<alias> .bw_session* audit_<alias>*.json plan_<alias>.json attach_plan_<alias>.json`). Delete `<exact-file>.1pux` and `onepux_report_<alias>.json` by explicit filename ONLY after Step 7 + Phase 4 backup/restore verification both pass.
+7. Reconcile **item-level** parity BEFORE deleting any `.1pux` export:
+   - Re-run `python3 tools/vault_audit.py --out audit_<alias>_after.json`
+   - Run `python3 tools/parity_check.py --onepux-report onepux_report_<alias>.json --audit audit_<alias>_after.json` (pass `--allow-archived-omitted` only after confirming archived entries intentionally omitted)
+   - Resolve any missing active items, missing TOTP hashes, or missing attachment filenames before continuing.
+8. Log out and clear CLI session/audit artifacts (`bw logout && rm -rf /tmp/bw-<alias> .bw_session* audit_<alias>*.json plan_<alias>.json attach_plan_<alias>.json`). Delete `<exact-file>.1pux` and `onepux_report_<alias>.json` by explicit filename ONLY after Step 7 `parity_check.py` returns `0` AND Phase 4 scheduled cron off-site restore passes.
 
 ## Phase 4 — Automated 3-2-1 Encrypted Backup & Scheduled Restore Proof
 1. Install and test the rendered Backup + Notify adapter scripts on the host (if `local_mount`, set `BACKUP_MOUNT_POINT` / `BACKUP_MOUNT_UUID`; if `rclone_cloud` with root cron, configure root `rclone` or `RCLONE_CONFIG`). Run a manual backup trigger right after vault cleanup and verify it locally with `python3 tools/backup_verify.py`.

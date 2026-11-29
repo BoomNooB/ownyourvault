@@ -15,10 +15,12 @@ import tempfile
 from typing import Any
 
 
-def _verify_manifest(extract_dir: Path) -> int:
+def _verify_manifest(extract_dir: Path, *, allow_missing: bool = False) -> int:
     manifest = extract_dir / "manifest.sha256"
     if not manifest.is_file():
-        return 0
+        if allow_missing:
+            return 0
+        raise ValueError("Decrypted backup is missing required manifest.sha256")
     checked = 0
     for line in manifest.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -31,11 +33,13 @@ def _verify_manifest(extract_dir: Path) -> int:
         if actual_hash != expected_hash:
             raise ValueError(f"SHA-256 checksum mismatch for {rel_path}")
         checked += 1
+    if checked == 0 and not allow_missing:
+        raise ValueError("manifest.sha256 is empty (0 files verified)")
     return checked
 
 
-def verify_backup_archive(archive_path: Path, passphrase: str) -> dict[str, Any]:
-    """Decrypt archive, check manifest checksums, require rsa_key.pem, verify SQLite integrity & DB attachment parity."""
+def verify_backup_archive(archive_path: Path, passphrase: str, *, allow_legacy: bool = False) -> dict[str, Any]:
+    """Decrypt archive, require manifest checksums + rsa_key.pem + attachments schema parity, and check SQLite integrity."""
     if not archive_path.is_file():
         raise FileNotFoundError(f"Backup archive not found: {archive_path}")
     if not passphrase:
@@ -77,7 +81,7 @@ def verify_backup_archive(archive_path: Path, passphrase: str) -> dict[str, Any]
             text=True,
         )
 
-        manifest_checked = _verify_manifest(extract_dir)
+        manifest_checked = _verify_manifest(extract_dir, allow_missing=allow_legacy)
 
         db_path = extract_dir / "db.sqlite3"
         if not db_path.is_file():
@@ -97,6 +101,10 @@ def verify_backup_archive(archive_path: Path, passphrase: str) -> dict[str, Any]
                 row[0]
                 for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
+            if not allow_legacy and not {"users", "ciphers", "attachments"}.issubset(tables):
+                missing_tbls = sorted({"users", "ciphers", "attachments"} - tables)
+                raise ValueError(f"DB missing expected Vaultwarden table(s): {missing_tbls}")
+
             counts: dict[str, int] = {}
             for tbl in ("users", "ciphers", "folders", "organizations", "attachments"):
                 if tbl in tables:
@@ -104,11 +112,12 @@ def verify_backup_archive(archive_path: Path, passphrase: str) -> dict[str, Any]
 
             if "attachments" in tables:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(attachments)").fetchall()}
-                if {"id", "cipher_uuid"}.issubset(cols):
-                    for att_id, cipher_uuid in conn.execute("SELECT id, cipher_uuid FROM attachments").fetchall():
-                        expected_file = attachments_dir / str(cipher_uuid) / str(att_id)
-                        if not expected_file.is_file():
-                            missing_attachments.append(f"{cipher_uuid}/{att_id}")
+                if not {"id", "cipher_uuid"}.issubset(cols):
+                    raise ValueError(f"attachments table missing expected columns (id, cipher_uuid): got {sorted(cols)}")
+                for att_id, cipher_uuid in conn.execute("SELECT id, cipher_uuid FROM attachments").fetchall():
+                    expected_file = attachments_dir / str(cipher_uuid) / str(att_id)
+                    if not expected_file.is_file():
+                        missing_attachments.append(f"{cipher_uuid}/{att_id}")
         finally:
             conn.close()
 
@@ -138,13 +147,18 @@ def main(argv: list[str] | None = None) -> int:
         default="BACKUP_PASSPHRASE",
         help="Environment variable holding decryption passphrase (default: BACKUP_PASSPHRASE)",
     )
+    parser.add_argument(
+        "--allow-legacy",
+        action="store_true",
+        help="Allow verifying legacy archives without manifest.sha256 or full Vaultwarden table set",
+    )
     args = parser.parse_args(argv)
 
     passphrase = os.environ.get(args.passphrase_env, "")
     if not passphrase:
         raise SystemExit(f"Environment variable {args.passphrase_env} is required")
 
-    report = verify_backup_archive(Path(args.archive), passphrase)
+    report = verify_backup_archive(Path(args.archive), passphrase, allow_legacy=args.allow_legacy)
     print(json.dumps(report, indent=2))
     return 0
 

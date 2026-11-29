@@ -46,3 +46,8 @@ These traps actually bite people during real 1Password / Apple Passwords / Googl
 ## 8. Browser Extension + iOS Dual AutoFill Prompts
 - **Symptom:** After migrating, Safari/Chrome keeps offering to save passwords back into Google/Apple Password Manager, causing drift.
 - **Fix:** Set **Bitwarden** as default OS AutoFill provider, turn **OFF** Chrome's *"Offer to save passwords"* and iCloud Keychain AutoFill (keep Apple Passwords briefly only if checking *Sign in with Apple* accounts, then switch off).
+
+## 9. Saving in `/admin` Creates `/data/config.json` That Overrides `vaultwarden.env`
+- **Symptom:** You set `SIGNUPS_ALLOWED=false` and remove `ADMIN_TOKEN` in `vaultwarden.env`, restart Docker, yet `/api/config` still shows signups open or `/admin` still accepts logins.
+- **Cause:** Saving any setting inside the `/admin` web panel writes `/data/config.json`, which overrides environment variables in `vaultwarden.env`.
+- **Fix:** Before removing `ADMIN_TOKEN`, ensure "Allow new signups" is disabled inside `/admin` (or remove conflicting keys from `/data/config.json`), restart Vaultwarden, and verify with `python3 tools/security_check.py --url https://<DOMAIN>`.

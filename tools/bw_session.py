@@ -156,6 +156,7 @@ def item_fingerprint(item: dict[str, Any], folder_map: dict[str, str] | None = N
         "notes_hash": hash12(notes_raw),
         "card_hash": hash12(card_num),
         "attachment_count": len(item.get("attachments") or []),
+        "attachment_names": sorted(a.get("fileName") for a in (item.get("attachments") or []) if a.get("fileName")),
         "uris": uris,
         "origins": origins,
         "hosts": hosts,

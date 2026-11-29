@@ -238,11 +238,85 @@ class VaultPipelineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_plan_to_items(bad_items, [], bad_plan)
 
-        # Verify read-after-write check catches server dropping passkey BEFORE losers are trashed
-        expected_written = [{"id": "w1", "login": {"fido2Credentials": [{"credentialId": "pk1"}], "totp": "TOTP"}}]
-        dropped_live = [{"id": "w1", "login": {"fido2Credentials": [], "totp": "TOTP"}}]
+        # Verify read-after-write check catches server dropping passkey, wrong TOTP, or changed password BEFORE losers are trashed
+        expected_written = [
+            {
+                "id": "w1",
+                "login": {
+                    "username": "alice",
+                    "password": "pw1",
+                    "fido2Credentials": [{"credentialId": "pk1"}],
+                    "totp": "TOTP_OK",
+                    "uris": [{"uri": "https://example.test/"}],
+                },
+            }
+        ]
+        dropped_live = [{"id": "w1", "login": {"username": "alice", "password": "pw1", "fido2Credentials": [], "totp": "TOTP_OK", "uris": [{"uri": "https://example.test/"}]}}]
         with self.assertRaisesRegex(RuntimeError, "losers NOT trashed"):
             verify_written_items(expected_written, dropped_live)
+
+        wrong_totp_live = [{"id": "w1", "login": {"username": "alice", "password": "pw1", "fido2Credentials": [{"credentialId": "pk1"}], "totp": "TOTP_WRONG", "uris": [{"uri": "https://example.test/"}]}}]
+        with self.assertRaisesRegex(RuntimeError, "TOTP hash mismatch"):
+            verify_written_items(expected_written, wrong_totp_live)
+
+        # Verify P0 fix: merging duplicates that hold IDENTICAL credentialId passkey + IDENTICAL totp succeeds!
+        dual_same = [
+            {
+                "id": "dup-a",
+                "type": 1,
+                "name": "Dual",
+                "folderId": None,
+                "revisionDate": "2026-11-02T00:00:00Z",
+                "login": {
+                    "username": "u@x.test",
+                    "password": "pw",
+                    "totp": "SAME_TOTP",
+                    "fido2Credentials": [{"credentialId": "same-pk"}],
+                    "uris": [{"match": 1, "uri": "https://dual.test/login/oauth/authorize?x=1"}],
+                },
+            },
+            {
+                "id": "dup-b",
+                "type": 1,
+                "name": "Dual Legacy",
+                "folderId": None,
+                "revisionDate": "2026-11-01T00:00:00Z",
+                "login": {
+                    "username": "u@x.test",
+                    "password": "pw",
+                    "totp": "SAME_TOTP",
+                    "fido2Credentials": [{"credentialId": "same-pk"}],
+                    "uris": [{"uri": "https://dual.test/"}],
+                },
+            },
+        ]
+        dual_plan = build_migration_plan(build_audit_report(dual_same, {}))
+        _, dual_upd, dual_trash, dual_stats = apply_plan_to_items(dual_same, [], dual_plan)
+        self.assertEqual(dual_stats["after_active"], 1)
+        self.assertEqual(dual_stats["unique_passkey_ids"], 1)
+        self.assertEqual(len(dual_trash), 1)
+        # URI normalization preserves original custom match=1
+        self.assertEqual(dual_upd[0]["login"]["uris"][0]["match"], 1)
+
+        # Verify merging duplicates with CONFLICTING distinct TOTPs refuses auto-merge
+        dual_same[1]["login"]["totp"] = "DIFFERENT_TOTP"
+        conflict_plan = build_migration_plan(build_audit_report(dual_same, {}))
+        with self.assertRaisesRegex(ValueError, "Conflicting distinct TOTP"):
+            apply_plan_to_items(dual_same, [], conflict_plan)
+
+        # Verify parity_check detects missing attachments/archived items accurately
+        from tools.parity_check import check_onepux_parity
+        src_rep = {
+            "items": [
+                {"uuid": "1", "title": "App", "archived": False, "password_hash": dual_plan["edits"][0]["id"] if False else "h1", "has_totp": True, "totp_hash": "th1", "attachments": [{"fileName": "key.pem"}]},
+                {"uuid": "2", "title": "Old", "archived": True, "password_hash": "h2", "has_totp": False, "totp_hash": None, "attachments": []},
+            ]
+        }
+        audit_rep = {"items": [{"name": "App", "password_hash": "h1", "has_totp": True, "totp_hash": "th1", "attachment_names": ["key.pem"]}]}
+        self.assertFalse(check_onepux_parity(src_rep, audit_rep)["ok"])
+        self.assertTrue(check_onepux_parity(src_rep, audit_rep, allow_archived_omitted=True)["ok"])
+        audit_rep["items"][0]["attachment_names"] = []
+        self.assertFalse(check_onepux_parity(src_rep, audit_rep, allow_archived_omitted=True)["ok"])
 
         # Verify distinct collections inside the same Org do NOT merge together
         diff_cols = [

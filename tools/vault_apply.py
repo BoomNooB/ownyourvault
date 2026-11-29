@@ -15,15 +15,24 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.bw_session import encode_bw_payload, require_bw_session, run_bw  # noqa: E402
+from tools.bw_session import encode_bw_payload, hash12, normalize_origin, require_bw_session, run_bw  # noqa: E402
 
 
 def _sharing_scope(item: dict[str, Any]) -> tuple[str | None, tuple[str, ...]]:
     return item.get("organizationId") or None, tuple(sorted(item.get("collectionIds") or ()))
 
 
+def _pk_fingerprint(creds: list[dict[str, Any]]) -> str:
+    canonical = json.dumps(
+        sorted(creds, key=lambda c: str(c.get("credentialId") or "")),
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hash12(canonical) or ""
+
+
 def verify_written_items(updated_items: list[dict[str, Any]], live_items: list[dict[str, Any]]) -> None:
-    """Confirm every edited winner retained passkeys and TOTP on the server before trashing losers."""
+    """Verify passkeys, TOTP hash, password/username hashes, and URIs on live items before trashing losers."""
     live_by_id = {x["id"]: x for x in live_items if not x.get("deletedDate")}
     for expected in updated_items:
         iid = expected["id"]
@@ -32,15 +41,49 @@ def verify_written_items(updated_items: list[dict[str, Any]], live_items: list[d
             raise RuntimeError(f"Post-write check failed: item {iid} missing from server; losers NOT trashed")
         exp_login = expected.get("login") or {}
         live_login = live.get("login") or {}
-        exp_pks = {p.get("credentialId") for p in (exp_login.get("fido2Credentials") or []) if p.get("credentialId")}
-        live_pks = {p.get("credentialId") for p in (live_login.get("fido2Credentials") or []) if p.get("credentialId")}
+
+        exp_creds = exp_login.get("fido2Credentials") or []
+        live_creds = live_login.get("fido2Credentials") or []
+        exp_pks = {p.get("credentialId") for p in exp_creds if p.get("credentialId")}
+        live_pks = {p.get("credentialId") for p in live_creds if p.get("credentialId")}
         missing_pks = exp_pks - live_pks
-        if missing_pks:
+        if missing_pks or _pk_fingerprint(exp_creds) != _pk_fingerprint(live_creds):
             raise RuntimeError(
-                f"Post-write check failed on item {iid}: missing passkeys {sorted(missing_pks)}; losers NOT trashed"
+                f"Post-write check failed on item {iid}: passkey payload mismatch "
+                f"(missing_ids={sorted(missing_pks)}); losers NOT trashed"
             )
-        if exp_login.get("totp") and not live_login.get("totp"):
-            raise RuntimeError(f"Post-write check failed on item {iid}: TOTP missing on server; losers NOT trashed")
+        if hash12(exp_login.get("totp")) != hash12(live_login.get("totp")):
+            raise RuntimeError(f"Post-write check failed on item {iid}: TOTP hash mismatch on server; losers NOT trashed")
+        if hash12(exp_login.get("password")) != hash12(live_login.get("password")):
+            raise RuntimeError(
+                f"Post-write check failed on item {iid}: password hash mismatch on server; losers NOT trashed"
+            )
+        if hash12(exp_login.get("username")) != hash12(live_login.get("username")):
+            raise RuntimeError(
+                f"Post-write check failed on item {iid}: username hash mismatch on server; losers NOT trashed"
+            )
+        exp_uris = [u.get("uri") for u in (exp_login.get("uris") or []) if u.get("uri")]
+        live_uris = [u.get("uri") for u in (live_login.get("uris") or []) if u.get("uri")]
+        if exp_uris != live_uris:
+            raise RuntimeError(f"Post-write check failed on item {iid}: URI list mismatch on server; losers NOT trashed")
+
+
+def _collect_secret_invariants(items: list[dict[str, Any]]) -> tuple[set[str], int, set[str]]:
+    pk_ids: set[str] = set()
+    unnamed_pk_count = 0
+    totp_hashes: set[str] = set()
+    for x in items:
+        login = x.get("login") or {}
+        for pk in login.get("fido2Credentials") or []:
+            cid = pk.get("credentialId")
+            if cid:
+                pk_ids.add(str(cid))
+            else:
+                unnamed_pk_count += 1
+        th = hash12(login.get("totp"))
+        if th:
+            totp_hashes.add(th)
+    return pk_ids, unnamed_pk_count, totp_hashes
 
 
 def apply_plan_to_items(
@@ -52,8 +95,7 @@ def apply_plan_to_items(
     active = {x["id"]: copy.deepcopy(x) for x in raw_items if not x.get("deletedDate")}
     folder_ids = {f["name"]: f["id"] for f in existing_folders if f.get("id") and f.get("name")}
 
-    before_pk = sum(len((x.get("login") or {}).get("fido2Credentials") or []) for x in active.values())
-    before_totp = sum(1 for x in active.values() if (x.get("login") or {}).get("totp"))
+    before_pk_ids, before_null_pks, before_totp_hashes = _collect_secret_invariants(list(active.values()))
 
     folders_to_create: list[str] = []
     updated_items: list[dict[str, Any]] = []
@@ -64,7 +106,10 @@ def apply_plan_to_items(
 
     for edit in plan.get("edits", []):
         iid = edit["id"]
+        merge_sources = edit.get("mergeFrom") or []
         if iid not in simulated:
+            if merge_sources:
+                raise ValueError(f"Merge winner {iid} missing or trashed; refusing to delete losers {merge_sources}")
             continue
         item = simulated[iid]
         item["name"] = edit["toName"]
@@ -80,9 +125,18 @@ def apply_plan_to_items(
             merged_pks: list[dict[str, Any]] = list(login.get("fido2Credentials") or [])
             seen_pk_ids = {p.get("credentialId") for p in merged_pks if p.get("credentialId")}
 
-            existing_match = {u.get("uri"): u.get("match") for u in (login.get("uris") or []) if u.get("uri")}
+            existing_match: dict[str, Any] = {}
+            for u in login.get("uris") or []:
+                raw_uri = u.get("uri")
+                if not raw_uri:
+                    continue
+                if u.get("match") is not None:
+                    existing_match[raw_uri] = u.get("match")
+                    origin, _, _ = normalize_origin(raw_uri)
+                    if origin and origin not in existing_match:
+                        existing_match[origin] = u.get("match")
 
-            for src_id in edit.get("mergeFrom") or []:
+            for src_id in merge_sources:
                 loser = active.get(src_id)
                 if not loser:
                     continue
@@ -98,16 +152,27 @@ def apply_plan_to_items(
                     )
                 loser_login = loser.get("login") or {}
                 for u in loser_login.get("uris") or []:
-                    if u.get("uri") and u["uri"] not in existing_match:
-                        existing_match[u["uri"]] = u.get("match")
+                    raw_uri = u.get("uri")
+                    if raw_uri and u.get("match") is not None:
+                        existing_match.setdefault(raw_uri, u.get("match"))
+                        origin, _, _ = normalize_origin(raw_uri)
+                        if origin:
+                            existing_match.setdefault(origin, u.get("match"))
                 for pk in loser_login.get("fido2Credentials") or []:
                     cid = pk.get("credentialId")
-                    if cid not in seen_pk_ids:
-                        merged_pks.append(copy.deepcopy(pk))
-                        if cid:
-                            seen_pk_ids.add(cid)
-                if not login.get("totp") and loser_login.get("totp"):
-                    login["totp"] = loser_login["totp"]
+                    if cid and cid in seen_pk_ids:
+                        continue
+                    merged_pks.append(copy.deepcopy(pk))
+                    if cid:
+                        seen_pk_ids.add(cid)
+                loser_totp = loser_login.get("totp")
+                if loser_totp:
+                    if not login.get("totp"):
+                        login["totp"] = loser_totp
+                    elif hash12(login.get("totp")) != hash12(loser_totp):
+                        raise ValueError(
+                            f"Conflicting distinct TOTP seeds between winner {iid} and loser {src_id}; resolve manually"
+                        )
                 if not item.get("notes") and loser.get("notes"):
                     item["notes"] = loser["notes"]
                 elif loser.get("notes") and loser["notes"] != item.get("notes"):
@@ -120,12 +185,14 @@ def apply_plan_to_items(
 
         updated_items.append(item)
 
-    after_pk = sum(len((x.get("login") or {}).get("fido2Credentials") or []) for x in simulated.values())
-    after_totp = sum(1 for x in simulated.values() if (x.get("login") or {}).get("totp"))
-    if after_pk != before_pk:
-        raise ValueError(f"Passkey conservation failed: before={before_pk}, after={after_pk}")
-    if after_totp < before_totp:
-        raise ValueError(f"TOTP conservation failed: before={before_totp}, after={after_totp}")
+    after_pk_ids, after_null_pks, after_totp_hashes = _collect_secret_invariants(list(simulated.values()))
+    if after_pk_ids != before_pk_ids or after_null_pks < before_null_pks:
+        raise ValueError(
+            f"Passkey conservation failed: missing_ids={sorted(before_pk_ids - after_pk_ids)}, "
+            f"unnamed_before={before_null_pks}, unnamed_after={after_null_pks}"
+        )
+    if not before_totp_hashes.issubset(after_totp_hashes):
+        raise ValueError(f"TOTP conservation failed: missing hashes={sorted(before_totp_hashes - after_totp_hashes)}")
 
     dup_titles = {
         k: v
@@ -135,14 +202,16 @@ def apply_plan_to_items(
     if dup_titles:
         raise ValueError(f"Duplicate titles remain after applying plan: {dup_titles}")
 
+    after_pk_total = sum(len((x.get("login") or {}).get("fido2Credentials") or []) for x in simulated.values())
     stats = {
         "before_active": len(active),
         "after_active": len(simulated),
         "folders_to_create": len(folders_to_create),
         "edits": len(updated_items),
         "trashes": len(trashed_ids),
-        "passkeys": after_pk,
-        "totp_items": after_totp,
+        "passkeys": after_pk_total,
+        "unique_passkey_ids": len(after_pk_ids),
+        "totp_items": sum(1 for x in simulated.values() if (x.get("login") or {}).get("totp")),
     }
     return folders_to_create, updated_items, trashed_ids, stats
 

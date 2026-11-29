@@ -1,9 +1,9 @@
 {
   "id": "webhook",
   "category": "notify",
-  "name": "Generic Webhook (Discord / Slack / ntfy / Gotify)",
-  "summary": "Posts a JSON status payload to any webhook endpoint on backup completion or failure.",
-  "supports": ["discord", "slack", "ntfy", "gotify"],
+  "name": "Generic Webhook (Discord / Slack / JSON Webhook)",
+  "summary": "Posts a JSON status payload ({text, content}) to a Slack, Discord, or custom JSON webhook.",
+  "supports": ["discord", "slack", "generic-json"],
   "required_vars": [],
   "templates": [
     {
