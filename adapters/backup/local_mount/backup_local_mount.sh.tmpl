@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backup transport: local disk / USB mount / NAS share with actual destination mount & UUID guards.
+# Backup transport: local disk / USB mount / NAS share with canonical destination & UUID verification.
 set -euo pipefail
 
 ARCHIVE_PATH="${1:?Usage: backup_local_mount.sh <archive_path> <stamp>}"
@@ -9,17 +9,29 @@ MOUNT_POINT="${BACKUP_MOUNT_POINT:-}"
 MOUNT_UUID="${BACKUP_MOUNT_UUID:-}"
 ALLOW_ROOT="${ALLOW_ROOT_FS_BACKUP:-false}"
 
-# Resolve nearest existing parent of DEST_DIR to inspect the real target filesystem.
+reject_dot_segments() {
+  local val="$1"
+  local label="$2"
+  case "/$val/" in
+    */../*|*/./*)
+      echo "Refusing local backup: $label ($val) must not contain '.' or '..' segments" >&2
+      exit 1
+      ;;
+  esac
+}
+
+reject_dot_segments "$DEST_DIR" "BACKUP_LOCAL_DIR"
+if [[ -n "$MOUNT_POINT" ]]; then
+  reject_dot_segments "$MOUNT_POINT" "BACKUP_MOUNT_POINT"
+fi
+
+# Pre-create check against nearest existing parent so we don't mkdir onto an unmounted root filesystem.
 PROBE="$DEST_DIR"
-REMAINDER=""
 while [[ ! -e "$PROBE" && "$PROBE" != "/" ]]; do
-  BASE="$(basename "$PROBE")"
-  REMAINDER="$BASE${REMAINDER:+/$REMAINDER}"
   PROBE="$(dirname "$PROBE")"
 done
 PROBE_REAL="$(cd "$PROBE" && pwd -P)"
-DEST_REAL="${PROBE_REAL%/}${REMAINDER:+/$REMAINDER}"
-DEST_FS_MOUNT="$(df -P "$PROBE_REAL" | sed -n '2s/.*%[[:space:]]*//p')"
+PRE_FS_MOUNT="$(df -P "$PROBE_REAL" | sed -n '2s/.*%[[:space:]]*//p')"
 
 if [[ -n "$MOUNT_POINT" ]]; then
   if [[ ! -d "$MOUNT_POINT" ]]; then
@@ -27,30 +39,38 @@ if [[ -n "$MOUNT_POINT" ]]; then
     exit 1
   fi
   MOUNT_REAL="$(cd "$MOUNT_POINT" && pwd -P)"
-  if command -v mountpoint >/dev/null 2>&1; then
-    if ! mountpoint -q "$MOUNT_REAL"; then
-      echo "Refusing local backup: $MOUNT_POINT is NOT mounted" >&2
-      exit 1
-    fi
-  fi
   MOUNT_FS="$(df -P "$MOUNT_REAL" | sed -n '2s/.*%[[:space:]]*//p')"
   if [[ "$MOUNT_FS" != "$MOUNT_REAL" ]]; then
     echo "Refusing local backup: $MOUNT_POINT is not an active mountpoint (mounted on $MOUNT_FS)" >&2
     exit 1
   fi
-  if [[ "$DEST_REAL" != "$MOUNT_REAL" && "$DEST_REAL" != "$MOUNT_REAL/"* ]]; then
-    echo "Refusing local backup: BACKUP_LOCAL_DIR ($DEST_REAL) is outside BACKUP_MOUNT_POINT ($MOUNT_REAL)" >&2
+  if [[ "$PRE_FS_MOUNT" != "$MOUNT_REAL" && -e "$DEST_DIR" ]]; then
+    echo "Refusing local backup: pre-check filesystem ($PRE_FS_MOUNT) != mountpoint ($MOUNT_REAL)" >&2
+    exit 1
+  fi
+elif [[ "$ALLOW_ROOT" != "true" ]]; then
+  if [[ "$PRE_FS_MOUNT" == "/" || "$PRE_FS_MOUNT" == "/System/Volumes/Data" ]]; then
+    echo "Refusing local backup: $DEST_DIR resolves to OS volume '$PRE_FS_MOUNT' (set BACKUP_MOUNT_POINT or ALLOW_ROOT_FS_BACKUP=true)" >&2
+    exit 1
+  fi
+fi
+
+mkdir -p "$DEST_DIR"
+DEST_CANON="$(cd "$DEST_DIR" && pwd -P)"
+DEST_FS_MOUNT="$(df -P "$DEST_CANON" | sed -n '2s/.*%[[:space:]]*//p')"
+
+if [[ -n "$MOUNT_POINT" ]]; then
+  if [[ "$DEST_CANON" != "$MOUNT_REAL" && "$DEST_CANON" != "$MOUNT_REAL/"* ]]; then
+    echo "Refusing local backup: BACKUP_LOCAL_DIR ($DEST_CANON) resolves outside BACKUP_MOUNT_POINT ($MOUNT_REAL)" >&2
     exit 1
   fi
   if [[ "$DEST_FS_MOUNT" != "$MOUNT_REAL" ]]; then
     echo "Refusing local backup: destination filesystem ($DEST_FS_MOUNT) != mountpoint ($MOUNT_REAL)" >&2
     exit 1
   fi
-fi
-
-if [[ "$ALLOW_ROOT" != "true" ]]; then
+elif [[ "$ALLOW_ROOT" != "true" ]]; then
   if [[ "$DEST_FS_MOUNT" == "/" || "$DEST_FS_MOUNT" == "/System/Volumes/Data" ]]; then
-    echo "Refusing local backup: $DEST_REAL resolves to OS volume '$DEST_FS_MOUNT' (set BACKUP_MOUNT_POINT or ALLOW_ROOT_FS_BACKUP=true)" >&2
+    echo "Refusing local backup: $DEST_CANON resolves to OS volume '$DEST_FS_MOUNT'" >&2
     exit 1
   fi
 fi
@@ -60,15 +80,14 @@ if [[ -n "$MOUNT_UUID" ]]; then
     echo "BACKUP_MOUNT_UUID is set but findmnt command is unavailable" >&2
     exit 1
   fi
-  ACTUAL_UUID="$(findmnt -nr -o UUID --target "$PROBE_REAL" || true)"
+  ACTUAL_UUID="$(findmnt -nr -o UUID --target "$DEST_CANON" || true)"
   if [[ "$ACTUAL_UUID" != "$MOUNT_UUID" ]]; then
     echo "Refusing local backup: destination UUID mismatch ($ACTUAL_UUID != $MOUNT_UUID)" >&2
     exit 1
   fi
 fi
 
-mkdir -p "$DEST_DIR"
-chmod 700 "$DEST_DIR"
-cp -f "$ARCHIVE_PATH" "$DEST_DIR/"
-find "$DEST_DIR" -maxdepth 1 -type f -name 'vaultwarden-*.tar.gz.enc' -mtime +"$RETENTION_DAYS" -delete
-echo "LOCAL_BACKUP_OK dest=$DEST_DIR/$(basename "$ARCHIVE_PATH")"
+chmod 700 "$DEST_CANON"
+cp -f "$ARCHIVE_PATH" "$DEST_CANON/"
+find "$DEST_CANON" -maxdepth 1 -type f -name 'vaultwarden-*.tar.gz.enc' -mtime +"$RETENTION_DAYS" -delete
+echo "LOCAL_BACKUP_OK dest=$DEST_CANON/$(basename "$ARCHIVE_PATH")"

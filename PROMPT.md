@@ -40,7 +40,7 @@ First command to run immediately: `python3 tools/doctor.py` and `python3 tools/s
    - Set `SIGNUPS_ALLOWED=false` in `vaultwarden.env`
    - Remove or firewall `/admin` (`ADMIN_TOKEN` unset for daily operation)
    - Configure **Argon2id** KDF and **2FA** (`TOTP` + optional `WebAuthn Passkey`) on every account.
-4. Run `python3 tools/security_check.py --url https://<DOMAIN>` and fix any failed or `unverified` check before importing real secrets.
+4. Run `python3 tools/security_check.py --url https://<DOMAIN> --deploy-dir ./out/stack` and fix any failed or `unverified` check before importing real secrets.
 
 ## Phase 2 — Export & Migrate Secrets Safely
 Follow [`docs/SOURCE_LIMITATIONS.md`](docs/SOURCE_LIMITATIONS.md) so no credential type is silently dropped:
@@ -64,8 +64,8 @@ Repeat **per user account**, strictly isolating each session via `export BITWARD
    - Upload approved items: `python3 tools/onepux_attach.py --1pux <file>.1pux --plan attach_plan_<alias>.json --apply`
 7. Reconcile **item-level** parity BEFORE deleting any `.1pux` export:
    - Re-run `python3 tools/vault_audit.py --out audit_<alias>_after.json`
-   - Run `python3 tools/parity_check.py --onepux-report onepux_report_<alias>.json --audit audit_<alias>_after.json` (pass `--allow-archived-omitted` only after confirming archived entries intentionally omitted)
-   - Resolve any missing active items, missing TOTP hashes, or missing attachment filenames before continuing.
+   - Run `python3 tools/parity_check.py --onepux-report onepux_report_<alias>.json --audit audit_<alias>_after.json --verify-live-attachments` (pass `--allow-archived-omitted` only after confirming archived entries intentionally omitted)
+   - Resolve any missing active items, password mismatches, missing TOTP hashes, or unverified/conflicting attachments before continuing.
 8. Log out and clear CLI session/audit artifacts (`bw logout && rm -rf /tmp/bw-<alias> .bw_session* audit_<alias>*.json plan_<alias>.json attach_plan_<alias>.json`). Delete `<exact-file>.1pux` and `onepux_report_<alias>.json` by explicit filename ONLY after Step 7 `parity_check.py` returns `0` AND Phase 4 scheduled cron off-site restore passes.
 
 ## Phase 4 — Automated 3-2-1 Encrypted Backup & Scheduled Restore Proof

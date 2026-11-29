@@ -26,8 +26,12 @@ FORBIDDEN_WORKSPACE_PATTERNS = (
 )
 
 
-def check_local_hygiene(workspace: Path) -> list[str]:
+DEPLOYMENT_ENV_FILES = {".env", "vaultwarden.env"}
+
+
+def check_local_hygiene(workspace: Path, *, deploy_dirs: list[Path] | None = None) -> list[str]:
     """Recursively scan workspace (excluding .git) for leftover secrets, sessions, exports, or reports."""
+    allowed_deploy_roots = {d.resolve() for d in (deploy_dirs or [])}
     findings: list[str] = []
     for pattern in FORBIDDEN_WORKSPACE_PATTERNS:
         for p in workspace.rglob(pattern):
@@ -35,6 +39,8 @@ def check_local_hygiene(workspace: Path) -> list[str]:
             if ".git" in rel_parts or "__pycache__" in rel_parts:
                 continue
             if p.name.endswith(".example"):
+                continue
+            if p.name in DEPLOYMENT_ENV_FILES and p.parent.resolve() in allowed_deploy_roots:
                 continue
             findings.append(p.relative_to(workspace).as_posix())
     return sorted(set(findings))
@@ -118,9 +124,14 @@ def evaluate_endpoint_responses(
     return checks
 
 
-def run_security_check(url: str | None, workspace: Path) -> dict[str, Any]:
+def run_security_check(
+    url: str | None,
+    workspace: Path,
+    *,
+    deploy_dirs: list[Path] | None = None,
+) -> dict[str, Any]:
     """Run local hygiene + optional live HTTPS endpoint security checks."""
-    hygiene = check_local_hygiene(workspace)
+    hygiene = check_local_hygiene(workspace, deploy_dirs=deploy_dirs)
     checks: list[dict[str, Any]] = [
         {
             "check": "local_workspace_hygiene",
@@ -166,9 +177,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify Vaultwarden endpoint and local repo hygiene.")
     parser.add_argument("--url", help="Vaultwarden base HTTPS URL (e.g. https://vault.example.com)")
     parser.add_argument("--workspace", default=".", help="Local directory to scan for leftover sensitive files")
+    parser.add_argument(
+        "--deploy-dir",
+        action="append",
+        help="Runtime deployment directory allowed to hold .env / vaultwarden.env (repeatable)",
+    )
     args = parser.parse_args(argv)
 
-    result = run_security_check(args.url, Path(args.workspace).resolve())
+    deploy_dirs = [Path(d) for d in (args.deploy_dir or [])]
+    result = run_security_check(args.url, Path(args.workspace).resolve(), deploy_dirs=deploy_dirs)
     print(json.dumps(result, indent=2))
     return 0 if result["passed"] else 1
 

@@ -90,10 +90,10 @@ Temporarily keep `SIGNUPS_ALLOWED=true` only while creating your account(s) (or 
 docker compose up -d
 ```
 
-4. From your workstation, run:
+4. From your workstation, run (pass `--deploy-dir ./out/stack` if testing from the cloned repo folder where `.env` and `vaultwarden.env` live):
 
 ```bash
-python3 tools/security_check.py --url https://your-domain
+python3 tools/security_check.py --url https://your-domain --deploy-dir ./out/stack
 ```
 
 Fix any failed check before importing real passwords.
@@ -137,9 +137,9 @@ python3 tools/vault_apply.py --plan migration_plan.json --apply
 python3 tools/onepux_attach.py --1pux my-export.1pux --out attach_plan.json
 python3 tools/onepux_attach.py --1pux my-export.1pux --plan attach_plan.json --apply
 
-# 3) Verify item-level parity BEFORE deleting my-export.1pux (checks passwords, TOTP hashes, attachment filenames, archived items)
+# 3) Verify item-level parity & attachment SHA-256 digests BEFORE deleting my-export.1pux
 python3 tools/vault_audit.py --out audit_after.json
-python3 tools/parity_check.py --onepux-report onepux_report.json --audit audit_after.json
+python3 tools/parity_check.py --onepux-report onepux_report.json --audit audit_after.json --verify-live-attachments
 # If you intentionally left legacy archived items behind after inspecting them, re-run with --allow-archived-omitted
 
 # 4) Clean up temporary CLI session & audit artifacts (delete my-export.1pux by exact filename ONLY after parity + cron off-site restore succeed)

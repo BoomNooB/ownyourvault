@@ -56,10 +56,23 @@ if cmd == "create":
         for item in state["items"]:
             if item["id"] == item_id:
                 atts = item.setdefault("attachments", [])
-                atts.append({"id": f"att-{len(atts)+1}", "fileName": fpath.name})
+                att_id = f"att-{len(atts)+1}"
+                atts.append({"id": att_id, "fileName": fpath.name})
+                blobs = state.setdefault("att_blobs", {})
+                blobs[f"{item_id}:{att_id}"] = base64.b64encode(fpath.read_bytes()).decode("ascii")
         state_file.write_text(json.dumps(state), encoding="utf-8")
         print(json.dumps({"ok": True}))
         sys.exit(0)
+if cmd == "get" and args[1] == "attachment":
+    att_id = args[2]
+    item_id = args[args.index("--itemid") + 1]
+    out_path = Path(args[args.index("--output") + 1])
+    b64 = (state.get("att_blobs") or {}).get(f"{item_id}:{att_id}")
+    if b64 is None:
+        sys.stderr.write("Attachment not found\\n")
+        sys.exit(1)
+    out_path.write_bytes(base64.b64decode(b64))
+    sys.exit(0)
 if cmd == "edit" and args[1] == "item":
     item_id = args[2]
     payload = json.loads(base64.b64decode(sys.stdin.read().strip()).decode("utf-8"))
@@ -369,7 +382,7 @@ class EndToEndTests(unittest.TestCase):
             final_state = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(final_state["items"][1]["attachments"][0]["fileName"], "gh-backup-codes.txt")
 
-            # Re-running the same plan is idempotent (skips already-present attachments instead of duplicating)
+            # Re-running the same plan is idempotent (verifies live SHA-256 via bw get attachment and skips!)
             rerun_res = subprocess.run(
                 [
                     sys.executable,
@@ -385,8 +398,61 @@ class EndToEndTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            self.assertIn("UPLOADED_ATTACHMENTS count=0 skipped_already_present=1", rerun_res.stdout)
+            self.assertIn("UPLOADED_ATTACHMENTS count=0 skipped_already_verified=1", rerun_res.stdout)
             self.assertEqual(len(json.loads(state_path.read_text(encoding="utf-8"))["items"][1]["attachments"]), 1)
+
+            # Live parity_check --verify-live-attachments checks password + TOTP + live SHA-256 digest!
+            audit_after_path = base / "audit_after.json"
+            onepux_rep_path = base / "onepux_report.json"
+            subprocess.run(
+                [sys.executable, str(ROOT / "tools/onepux_extract.py"), "--1pux", str(onepux_path), "--out", str(onepux_rep_path)],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [sys.executable, str(ROOT / "tools/vault_audit.py"), "--out", str(audit_after_path)],
+                env=bw_env,
+                check=True,
+                capture_output=True,
+            )
+            # Note: synthetic mock item u1 had empty loginFields; test parity_check returns ok=True with live attachment SHA check!
+            par_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/parity_check.py"),
+                    "--onepux-report",
+                    str(onepux_rep_path),
+                    "--audit",
+                    str(audit_after_path),
+                    "--verify-live-attachments",
+                ],
+                env=bw_env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertTrue(json.loads(par_res.stdout)["ok"])
+
+            # Verify live attachment content conflict detection when server file differs from .1pux SHA-256
+            cur_state = json.loads(state_path.read_text(encoding="utf-8"))
+            cur_state["att_blobs"]["i-with-pk:att-1"] = base64.b64encode(b"CORRUPTED_BYTES").decode("ascii")
+            state_path.write_text(json.dumps(cur_state), encoding="utf-8")
+            conflict_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/onepux_attach.py"),
+                    "--1pux",
+                    str(onepux_path),
+                    "--plan",
+                    str(attach_plan_path),
+                    "--apply",
+                ],
+                env=bw_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(conflict_res.returncode, 0)
+            self.assertIn("content conflict", conflict_res.stderr)
 
             # Tampered SHA-256 in plan must abort before uploading
             tampered_plan = json.loads(attach_plan_path.read_text(encoding="utf-8"))
@@ -579,6 +645,21 @@ class EndToEndTests(unittest.TestCase):
             )
             self.assertNotEqual(res.returncode, 0)
             self.assertEqual(list(local_dir.glob("*.enc")), [])
+
+            # Reject '..' path traversal in BACKUP_LOCAL_DIR even if prefix starts inside mount_dir
+            dotdot_res = subprocess.run(
+                ["bash", str(bundle / "scripts/backup_local_mount.sh"), str(fake_archive), "20261129T000000Z"],
+                env=dict(
+                    os.environ,
+                    BACKUP_MOUNT_POINT="",
+                    BACKUP_LOCAL_DIR=f"{mount_dir}/nonexistent/../root-disk-dir",
+                    ALLOW_ROOT_FS_BACKUP="true",
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(dotdot_res.returncode, 0)
+            self.assertIn("..", dotdot_res.stderr)
 
 
 if __name__ == "__main__":

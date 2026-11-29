@@ -10,6 +10,10 @@ STACK_DIR="$(dirname "$SCRIPT_DIR")"
 ENV_FILE="${ENV_FILE:-$STACK_DIR/.env}"
 
 if [[ -f "$ENV_FILE" ]]; then
+  ENV_DIR="$(cd "$(dirname "$ENV_FILE")" && pwd -P)"
+  ENV_FILE="$ENV_DIR/$(basename "$ENV_FILE")"
+  export ENV_FILE
+  export OWNYOURVAULT_ENV_LOADED=1
   set -a
   # shellcheck disable=SC1090
   source "$ENV_FILE"

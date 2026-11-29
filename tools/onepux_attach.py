@@ -83,7 +83,15 @@ def plan_attachment_uploads(
                 )
                 continue
             if att["fileName"] in existing_names:
-                already_present.append({"itemId": target["id"], "itemName": target["name"], "fileName": att["fileName"]})
+                already_present.append(
+                    {
+                        "itemId": target["id"],
+                        "itemName": target["name"],
+                        "fileName": att["fileName"],
+                        "sha256": att["sha256"],
+                        "status": "name_present_sha_not_yet_verified",
+                    }
+                )
                 continue
             uploads.append(
                 {
@@ -153,40 +161,65 @@ def main(argv: list[str] | None = None) -> int:
 
     active_by_id = {x["id"]: x for x in bw_items if not x.get("deletedDate")}
     staged_blobs: list[tuple[str, str, bytes]] = []
-    skipped_already = 0
+    skipped_already_verified = 0
 
-    with zipfile.ZipFile(args.onepux, "r") as zf:
-        names = set(zf.namelist())
-        for entry in uploads:
-            target = active_by_id.get(entry.get("itemId", ""))
-            if not target:
-                raise SystemExit(f"Approved target itemId {entry.get('itemId')!r} not found or deleted")
-            if target.get("organizationId") and entry.get("allowSharedItem") is not True:
-                raise SystemExit(
-                    f"Refusing upload to shared Org item {target['id']} ({target.get('name')!r}) "
-                    "unless allowSharedItem is JSON boolean true"
-                )
-            safe_name = _safe_basename(entry.get("fileName") or "")
-            existing_names = {a.get("fileName") for a in (target.get("attachments") or []) if a.get("fileName")}
-            if safe_name in existing_names:
-                skipped_already += 1
-                continue
-            member = entry.get("zipMember") or ""
-            expected_sha = entry.get("sha256")
-            if not expected_sha:
-                raise SystemExit(f"Missing required sha256 in plan entry for {safe_name!r}")
-            if member not in names:
-                raise SystemExit(f"ZIP member missing in {args.onepux}: {member!r}")
-            blob = zf.read(member)
-            actual_sha = hashlib.sha256(blob).hexdigest()
-            if actual_sha != expected_sha:
-                raise SystemExit(
-                    f"SHA-256 mismatch for {member!r}: plan={expected_sha[:12]} archive={actual_sha[:12]}"
-                )
-            staged_blobs.append((target["id"], safe_name, blob))
+    tmp_verify = Path(tempfile.mkdtemp(prefix="vw-att-chk-"))
+    os.chmod(tmp_verify, 0o700)
+    try:
+        with zipfile.ZipFile(args.onepux, "r") as zf:
+            names = set(zf.namelist())
+            for idx, entry in enumerate(uploads):
+                target = active_by_id.get(entry.get("itemId", ""))
+                if not target:
+                    raise SystemExit(f"Approved target itemId {entry.get('itemId')!r} not found or deleted")
+                if target.get("organizationId") and entry.get("allowSharedItem") is not True:
+                    raise SystemExit(
+                        f"Refusing upload to shared Org item {target['id']} ({target.get('name')!r}) "
+                        "unless allowSharedItem is JSON boolean true"
+                    )
+                safe_name = _safe_basename(entry.get("fileName") or "")
+                member = entry.get("zipMember") or ""
+                expected_sha = entry.get("sha256")
+                if not expected_sha:
+                    raise SystemExit(f"Missing required sha256 in plan entry for {safe_name!r}")
+                if member not in names:
+                    raise SystemExit(f"ZIP member missing in {args.onepux}: {member!r}")
+                blob = zf.read(member)
+                actual_sha = hashlib.sha256(blob).hexdigest()
+                if actual_sha != expected_sha:
+                    raise SystemExit(
+                        f"SHA-256 mismatch for {member!r}: plan={expected_sha[:12]} archive={actual_sha[:12]}"
+                    )
+
+                existing_by_name = {
+                    a.get("fileName"): a for a in (target.get("attachments") or []) if a.get("fileName")
+                }
+                if safe_name in existing_by_name:
+                    att_id = existing_by_name[safe_name].get("id")
+                    if not att_id:
+                        raise SystemExit(
+                            f"Attachment {safe_name!r} already exists on {target['id']} without id; inspect manually"
+                        )
+                    chk_path = tmp_verify / f"{idx}_{safe_name}"
+                    run_bw(
+                        ["get", "attachment", str(att_id), "--itemid", target["id"], "--output", str(chk_path)],
+                        session=session,
+                    )
+                    live_sha = hashlib.sha256(chk_path.read_bytes()).hexdigest()
+                    if live_sha != expected_sha:
+                        raise SystemExit(
+                            f"Attachment content conflict on item {target['id']} for {safe_name!r}: "
+                            f"live={live_sha[:12]} plan={expected_sha[:12]}"
+                        )
+                    skipped_already_verified += 1
+                    continue
+
+                staged_blobs.append((target["id"], safe_name, blob))
+    finally:
+        shutil.rmtree(tmp_verify, ignore_errors=True)
 
     if not staged_blobs:
-        print(f"UPLOADED_ATTACHMENTS count=0 skipped_already_present={skipped_already}")
+        print(f"UPLOADED_ATTACHMENTS count=0 skipped_already_verified={skipped_already_verified}")
         return 0
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="vw-att-"))
@@ -202,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
                 fh.write(blob)
             run_bw(["create", "attachment", "--file", str(out_file), "--itemid", item_id], session=session)
         run_bw(["sync"], session=session)
-        print(f"UPLOADED_ATTACHMENTS count={len(staged_blobs)} skipped_already_present={skipped_already}")
+        print(f"UPLOADED_ATTACHMENTS count={len(staged_blobs)} skipped_already_verified={skipped_already_verified}")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return 0

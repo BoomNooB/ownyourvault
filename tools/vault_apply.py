@@ -22,6 +22,11 @@ def _sharing_scope(item: dict[str, Any]) -> tuple[str | None, tuple[str, ...]]:
     return item.get("organizationId") or None, tuple(sorted(item.get("collectionIds") or ()))
 
 
+def _pk_core(pk: dict[str, Any]) -> str:
+    core = {k: v for k, v in pk.items() if k != "creationDate"}
+    return json.dumps(core, sort_keys=True, ensure_ascii=False)
+
+
 def _pk_fingerprint(creds: list[dict[str, Any]]) -> str:
     canonical = json.dumps(
         sorted(creds, key=lambda c: str(c.get("credentialId") or "")),
@@ -123,7 +128,7 @@ def apply_plan_to_items(
         login = item.setdefault("login", {}) if item.get("type") == 1 or "login" in item else None
         if login is not None:
             merged_pks: list[dict[str, Any]] = list(login.get("fido2Credentials") or [])
-            seen_pk_ids = {p.get("credentialId") for p in merged_pks if p.get("credentialId")}
+            seen_pk_map = {p.get("credentialId"): p for p in merged_pks if p.get("credentialId")}
 
             existing_match: dict[str, Any] = {}
             for u in login.get("uris") or []:
@@ -160,11 +165,15 @@ def apply_plan_to_items(
                             existing_match.setdefault(origin, u.get("match"))
                 for pk in loser_login.get("fido2Credentials") or []:
                     cid = pk.get("credentialId")
-                    if cid and cid in seen_pk_ids:
+                    if cid and cid in seen_pk_map:
+                        if _pk_core(seen_pk_map[cid]) != _pk_core(pk):
+                            raise ValueError(
+                                f"Conflicting passkey payload for credentialId {cid!r} between winner {iid} and loser {src_id}"
+                            )
                         continue
                     merged_pks.append(copy.deepcopy(pk))
                     if cid:
-                        seen_pk_ids.add(cid)
+                        seen_pk_map[cid] = pk
                 loser_totp = loser_login.get("totp")
                 if loser_totp:
                     if not login.get("totp"):

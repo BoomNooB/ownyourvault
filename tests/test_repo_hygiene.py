@@ -84,14 +84,21 @@ class RepoHygieneTests(unittest.TestCase):
             self.assertEqual(check_local_hygiene(ws), [])
             (ws / "out" / "stack").mkdir(parents=True)
             (ws / "out" / "stack" / ".env").write_text("SECRET=1\n", encoding="utf-8")
+            (ws / "out" / "stack" / "vaultwarden.env").write_text("DOMAIN=x\n", encoding="utf-8")
+            # Outside --deploy-dir, out/stack/.env and vaultwarden.env are flagged; with --deploy-dir they are allowed
+            self.assertEqual(
+                sorted(check_local_hygiene(ws)),
+                ["out/stack/.env", "out/stack/vaultwarden.env"],
+            )
+            self.assertEqual(check_local_hygiene(ws, deploy_dirs=[ws / "out" / "stack"]), [])
             (ws / ".bw_session_user").write_text("SECRET", encoding="utf-8")
             (ws / "export.1pux").write_text("ZIP", encoding="utf-8")
             (ws / "vaultwarden.env").write_text("DOMAIN=x\n", encoding="utf-8")
             (ws / "audit_after.json").write_text("{}", encoding="utf-8")
-            findings = check_local_hygiene(ws)
+            findings = check_local_hygiene(ws, deploy_dirs=[ws / "out" / "stack"])
             self.assertEqual(
                 sorted(findings),
-                [".bw_session_user", "audit_after.json", "export.1pux", "out/stack/.env", "vaultwarden.env"],
+                [".bw_session_user", "audit_after.json", "export.1pux", "vaultwarden.env"],
             )
 
     def test_no_secrets_or_private_ips_in_repo(self) -> None:

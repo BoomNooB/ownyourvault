@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import unittest
 
@@ -304,19 +305,97 @@ class VaultPipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Conflicting distinct TOTP"):
             apply_plan_to_items(dual_same, [], conflict_plan)
 
-        # Verify parity_check detects missing attachments/archived items accurately
+        # Verify conflicting passkey payloads for identical credentialId refuse merge
+        conflict_pk_items = copy.deepcopy(dual_same)
+        conflict_pk_items[1]["login"]["totp"] = "SAME_TOTP"
+        conflict_pk_items[1]["login"]["fido2Credentials"][0]["rpId"] = "evil.example"
+        conflict_pk_plan = build_migration_plan(build_audit_report(conflict_pk_items, {}))
+        with self.assertRaisesRegex(ValueError, "Conflicting passkey payload"):
+            apply_plan_to_items(conflict_pk_items, [], conflict_pk_plan)
+
+        # Verify parity_check: identity check NEVER accepts unrelated site just because password matches,
+        # detects password mismatch when title matches, and marks offline attachment content unverified
         from tools.parity_check import check_onepux_parity
         src_rep = {
             "items": [
-                {"uuid": "1", "title": "App", "archived": False, "password_hash": dual_plan["edits"][0]["id"] if False else "h1", "has_totp": True, "totp_hash": "th1", "attachments": [{"fileName": "key.pem"}]},
-                {"uuid": "2", "title": "Old", "archived": True, "password_hash": "h2", "has_totp": False, "totp_hash": None, "attachments": []},
+                {
+                    "uuid": "1",
+                    "title": "App",
+                    "archived": False,
+                    "hosts": ["app.test"],
+                    "username_hash": "uh1",
+                    "password_hash": "pw-same",
+                    "has_totp": True,
+                    "totp_hash": "th1",
+                    "attachments": [{"fileName": "key.pem", "sha256": "deadbeef"}],
+                },
+                {
+                    "uuid": "2",
+                    "title": "Old",
+                    "archived": True,
+                    "hosts": [],
+                    "username_hash": None,
+                    "password_hash": "h2",
+                    "has_totp": False,
+                    "totp_hash": None,
+                    "attachments": [],
+                },
             ]
         }
-        audit_rep = {"items": [{"name": "App", "password_hash": "h1", "has_totp": True, "totp_hash": "th1", "attachment_names": ["key.pem"]}]}
-        self.assertFalse(check_onepux_parity(src_rep, audit_rep)["ok"])
-        self.assertTrue(check_onepux_parity(src_rep, audit_rep, allow_archived_omitted=True)["ok"])
-        audit_rep["items"][0]["attachment_names"] = []
-        self.assertFalse(check_onepux_parity(src_rep, audit_rep, allow_archived_omitted=True)["ok"])
+        # Unrelated site other.test sharing exact same password hash must FAIL parity
+        unrelated_audit = {
+            "items": [
+                {
+                    "id": "x1",
+                    "name": "OtherSite",
+                    "hosts": ["other.test"],
+                    "username_hash": "uh1",
+                    "password_hash": "pw-same",
+                    "has_totp": True,
+                    "totp_hash": "th1",
+                    "attachment_names": ["key.pem"],
+                }
+            ]
+        }
+        self.assertFalse(check_onepux_parity(src_rep, unrelated_audit, allow_archived_omitted=True, allow_unverified_attachments=True)["ok"])
+
+        # Same host/title with wrong password hash must FAIL password_mismatches
+        wrong_pw_audit = {
+            "items": [
+                {
+                    "id": "x2",
+                    "name": "App",
+                    "hosts": ["app.test"],
+                    "username_hash": "uh1",
+                    "password_hash": "pw-wrong",
+                    "has_totp": True,
+                    "totp_hash": "th1",
+                    "attachment_names": ["key.pem"],
+                }
+            ]
+        }
+        wrong_pw_res = check_onepux_parity(src_rep, wrong_pw_audit, allow_archived_omitted=True, allow_unverified_attachments=True)
+        self.assertFalse(wrong_pw_res["ok"])
+        self.assertEqual(wrong_pw_res["counts"]["password_mismatches"], 1)
+
+        # Matching host + password + TOTP still fails offline attachment check unless sha256 verified or accepted
+        good_audit = {
+            "items": [
+                {
+                    "id": "app-id",
+                    "name": "App",
+                    "hosts": ["app.test"],
+                    "username_hash": "uh1",
+                    "password_hash": "pw-same",
+                    "has_totp": True,
+                    "totp_hash": "th1",
+                    "attachment_names": ["key.pem"],
+                }
+            ]
+        }
+        self.assertFalse(check_onepux_parity(src_rep, good_audit, allow_archived_omitted=True)["ok"])
+        self.assertTrue(check_onepux_parity(src_rep, good_audit, allow_archived_omitted=True, live_attachment_hashes={("app-id", "key.pem"): "deadbeef"})["ok"])
+        self.assertFalse(check_onepux_parity(src_rep, good_audit, allow_archived_omitted=True, live_attachment_hashes={("app-id", "key.pem"): "wrongsha"})["ok"])
 
         # Verify distinct collections inside the same Org do NOT merge together
         diff_cols = [

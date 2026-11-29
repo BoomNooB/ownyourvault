@@ -8,14 +8,19 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 from typing import Any
 import zipfile
 
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.bw_session import hash12, normalize_origin, normalize_username  # noqa: E402
+
 
 def _short_hash(value: str | None) -> str | None:
-    if not value:
-        return None
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+    return hash12(value)
 
 
 def extract_1pux_summary(archive_path: Path, attachments_out: Path | None = None) -> dict[str, Any]:
@@ -114,6 +119,16 @@ def extract_1pux_summary(archive_path: Path, attachments_out: Path | None = None
                         counts["with_attachments"] += 1
 
                     pw = next((f.get("value") for f in (details.get("loginFields") or []) if f.get("designation") == "password"), None)
+                    uname = next((f.get("value") for f in (details.get("loginFields") or []) if f.get("designation") == "username"), None)
+                    raw_urls = [u.get("url") for u in (overview.get("urls") or []) if u.get("url")]
+                    origins: list[str] = []
+                    hosts: list[str] = []
+                    for u in raw_urls:
+                        origin, host, _ = normalize_origin(u)
+                        if origin and origin not in origins:
+                            origins.append(origin)
+                        if host and host not in hosts:
+                            hosts.append(host)
                     summary_items.append(
                         {
                             "uuid": item.get("uuid"),
@@ -122,7 +137,10 @@ def extract_1pux_summary(archive_path: Path, attachments_out: Path | None = None
                             "category": item.get("categoryUuid"),
                             "state": state,
                             "archived": is_archived,
-                            "urls": [u.get("url") for u in (overview.get("urls") or []) if u.get("url")],
+                            "urls": raw_urls,
+                            "origins": origins,
+                            "hosts": hosts,
+                            "username_hash": _short_hash(normalize_username(uname)),
                             "has_totp": has_totp,
                             "totp_hash": _short_hash(totp_raw),
                             "password_hash": _short_hash(pw),
