@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Bootstrap packages and permissions on any Debian/Ubuntu Docker host.
+set -euo pipefail
+
+sudo apt-get update
+sudo apt-get install -y sqlite3 openssl curl ca-certificates
+sudo mkdir -p "{{VW_DATA_DIR}}" "{{BACKUP_LOCAL_DIR}}"
+sudo chmod 700 "{{VW_DATA_DIR}}" "{{BACKUP_LOCAL_DIR}}"
+echo "Docker host directories prepared for {{DOMAIN}}. Copy .env from .env.example and run: docker compose up -d"

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Backup transport: rclone encrypted off-site cloud upload.
+set -euo pipefail
+
+ARCHIVE_PATH="${1:?Usage: backup_rclone_cloud.sh <archive_path> <stamp>}"
+REMOTE="${RCLONE_REMOTE:-{{RCLONE_REMOTE}}}"
+RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-{{BACKUP_RETENTION_DAYS}}}"
+
+rclone copy "$ARCHIVE_PATH" "$REMOTE" --transfers 1 --checkers 1
+rclone delete "$REMOTE" --min-age "${RETENTION_DAYS}d" --include "vaultwarden-*.tar.gz.enc"
+echo "RCLONE_BACKUP_OK remote=$REMOTE/$(basename "$ARCHIVE_PATH")"

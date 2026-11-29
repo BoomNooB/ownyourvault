@@ -1,0 +1,19 @@
+{
+  "id": "cloudflare_tunnel",
+  "category": "ingress",
+  "name": "Cloudflare Tunnel (Zero Open Ports)",
+  "summary": "Outbound-only encrypted tunnel via cloudflared so no router port forwarding or public IP exposure is needed.",
+  "supports": ["zero-port-forward", "homelab", "https", "websockets"],
+  "required_vars": ["DOMAIN"],
+  "templates": [
+    {
+      "source": "docker-compose.override.yml.tmpl",
+      "target": "docker-compose.override.yml",
+      "executable": false
+    }
+  ],
+  "post_checks": [
+    "Route https://{{DOMAIN}} -> http://vaultwarden:80 in Cloudflare Zero Trust Tunnel dashboard.",
+    "Optionally block /admin at Cloudflare WAF/Zero Trust edge."
+  ]
+}

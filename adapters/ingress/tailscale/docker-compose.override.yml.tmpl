@@ -1,0 +1,5 @@
+# Ingress override: loopback-only binding for `tailscale serve --bg http://127.0.0.1:8080`
+services:
+  vaultwarden:
+    ports:
+      - "127.0.0.1:8080:80"

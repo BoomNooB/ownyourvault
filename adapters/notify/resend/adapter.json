@@ -1,0 +1,18 @@
+{
+  "id": "resend",
+  "category": "notify",
+  "name": "Resend Email Alerts",
+  "summary": "Sends concise backup success/failure notifications via the Resend HTTPS API.",
+  "supports": ["email", "api-key"],
+  "required_vars": ["NOTIFY_EMAIL", "DOMAIN"],
+  "templates": [
+    {
+      "source": "notify.sh.tmpl",
+      "target": "scripts/notify.sh",
+      "executable": true
+    }
+  ],
+  "post_checks": [
+    "Set RESEND_API_KEY, NOTIFY_FROM, and NOTIFY_TO in host .env and verify a test alert."
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "proxmox",
+  "category": "compute",
+  "name": "Proxmox VE Isolated VM",
+  "summary": "Dedicated Debian/Ubuntu VM on Proxmox VE with pre-cleanup vzdump snapshots and host firewall isolation.",
+  "supports": ["homelab", "vzdump-snapshot", "lan-firewall-isolation"],
+  "required_vars": ["VM_ID", "VM_CORES", "VM_MEM_MB", "VM_DISK_GB"],
+  "templates": [
+    {
+      "source": "provision_vm.sh.tmpl",
+      "target": "scripts/provision_proxmox.sh",
+      "executable": true
+    }
+  ],
+  "post_checks": [
+    "Confirm Proxmox VM firewall blocks lateral RFC1918 LAN scans except DNS/Gateway/SSH.",
+    "Verify vzdump snapshot succeeds before running vault cleanup."
+  ]
+}

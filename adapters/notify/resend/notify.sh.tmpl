@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Notification transport: Resend HTTP API.
+set -euo pipefail
+
+STATUS="${1:-INFO}"
+MSG="${2:-Vaultwarden backup update}"
+: "${RESEND_API_KEY:?RESEND_API_KEY not set in .env}"
+: "${NOTIFY_FROM:=vault@{{DOMAIN}}}"
+: "${NOTIFY_TO:={{NOTIFY_EMAIL}}}"
+
+PAYLOAD="$(python3 -c 'import json,sys; print(json.dumps({"from":sys.argv[1],"to":[sys.argv[2]],"subject":f"[Vaultwarden] {sys.argv[3]}","text":sys.argv[4]}))' \
+  "$NOTIFY_FROM" "$NOTIFY_TO" "$STATUS" "$MSG")"
+
+curl -fsS -X POST "https://api.resend.com/emails" \
+  -H "Authorization: Bearer $RESEND_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "$PAYLOAD" >/dev/null

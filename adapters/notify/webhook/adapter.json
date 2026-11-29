@@ -1,0 +1,18 @@
+{
+  "id": "webhook",
+  "category": "notify",
+  "name": "Generic Webhook (Discord / Slack / ntfy / Gotify)",
+  "summary": "Posts a JSON status payload to any webhook endpoint on backup completion or failure.",
+  "supports": ["discord", "slack", "ntfy", "gotify"],
+  "required_vars": ["WEBHOOK_URL"],
+  "templates": [
+    {
+      "source": "notify.sh.tmpl",
+      "target": "scripts/notify.sh",
+      "executable": true
+    }
+  ],
+  "post_checks": [
+    "Set WEBHOOK_URL in host .env and send a test notification."
+  ]
+}

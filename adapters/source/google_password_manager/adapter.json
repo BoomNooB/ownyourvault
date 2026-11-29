@@ -1,0 +1,13 @@
+{
+  "id": "google_password_manager",
+  "category": "source",
+  "name": "Google Password Manager (Chrome / Android / iOS)",
+  "summary": "Direct mobile CXP export from Chrome Password Manager into Bitwarden preserving Passkeys where supported, with deduplication.",
+  "supports": ["passkeys-cxp", "csv-fallback"],
+  "required_vars": [],
+  "templates": [],
+  "post_checks": [
+    "Disable Chrome 'Offer to save passwords' and AutoFill after verifying Bitwarden sync.",
+    "Check Google Pay payment cards/addresses manually (not included in password exports)."
+  ]
+}

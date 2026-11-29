@@ -1,0 +1,19 @@
+{
+  "id": "local_mount",
+  "category": "backup",
+  "name": "Local Disk / USB Drive / NAS Mount",
+  "summary": "Copies encrypted Vaultwarden archives to a mounted USB drive, external SSD, or NAS share with age retention pruning.",
+  "supports": ["usb-drive", "nas", "offline-copy"],
+  "required_vars": ["BACKUP_LOCAL_DIR", "BACKUP_RETENTION_DAYS"],
+  "templates": [
+    {
+      "source": "backup_local_mount.sh.tmpl",
+      "target": "scripts/backup_local_mount.sh",
+      "executable": true
+    }
+  ],
+  "post_checks": [
+    "Confirm local backup mount is present and writable before scheduling cron/systemd timer.",
+    "Verify at least one local archive with tools/backup_verify.py."
+  ]
+}

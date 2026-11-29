@@ -1,0 +1,13 @@
+{
+  "id": "apple_passwords",
+  "category": "source",
+  "name": "Apple Passwords (iOS / macOS CXP)",
+  "summary": "Direct mobile/desktop Credential Exchange (CXP) export from Apple Passwords into Bitwarden preserving Passkeys and TOTP.",
+  "supports": ["passkeys-cxp", "totp", "zero-csv-exposure"],
+  "required_vars": [],
+  "templates": [],
+  "post_checks": [
+    "Review omissions: Wi-Fi passwords, Sign in with Apple logins, and Shared Groups must be checked separately.",
+    "Switch iOS Settings -> General -> AutoFill & Passwords -> Bitwarden."
+  ]
+}

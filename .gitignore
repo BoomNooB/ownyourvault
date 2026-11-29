@@ -1,0 +1,34 @@
+# Python / local runtime
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.DS_Store
+
+# Generated user runtime bundles & outputs (NEVER commit)
+dist/
+out/
+stack.json
+audit_report.json
+*_report.json
+migration_plan.json
+*_plan.json
+rules.json
+
+# Secrets, sessions, exports, keys, backups (NEVER commit)
+.env
+.env.*
+!.env.example
+.bw_session*
+bw-appdata*/
+*.1pux
+*.csv
+*.key
+*.pem
+*.crt
+*.age
+*.enc
+*.bak
+*.backup
+backups/
+exports/

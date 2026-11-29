@@ -1,0 +1,16 @@
+{
+  "id": "none",
+  "category": "notify",
+  "name": "Stdout / Local Journal Only",
+  "summary": "No external alerts; logs backup status to stdout/journald only.",
+  "supports": ["local-only"],
+  "required_vars": [],
+  "templates": [
+    {
+      "source": "notify.sh.tmpl",
+      "target": "scripts/notify.sh",
+      "executable": true
+    }
+  ],
+  "post_checks": []
+}

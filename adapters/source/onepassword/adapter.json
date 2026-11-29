@@ -1,0 +1,13 @@
+{
+  "id": "onepassword",
+  "category": "source",
+  "name": "1Password (.1pux + Mobile CXP)",
+  "summary": "Two-layer migration from 1Password preserving Passkeys (via mobile CXP) plus Attachments, TOTP, and Archived items (via desktop .1pux).",
+  "supports": ["passkeys-cxp", "attachments", "totp", "archived-items"],
+  "required_vars": [],
+  "templates": [],
+  "post_checks": [
+    "Verify Passkeys count in Vaultwarden matches 1Password before deleting .1pux.",
+    "Run tools/onepux_extract.py to confirm no attached files or archived items were missed."
+  ]
+}

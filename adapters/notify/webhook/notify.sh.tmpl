@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Notification transport: generic JSON webhook (Slack/Discord-compatible fields).
+set -euo pipefail
+
+STATUS="${1:-INFO}"
+MSG="${2:-Vaultwarden backup update}"
+URL="${WEBHOOK_URL:-{{WEBHOOK_URL}}}"
+
+PAYLOAD="$(python3 -c 'import json,sys; m=f"[Vaultwarden {sys.argv[1]}] {sys.argv[2]}"; print(json.dumps({"text":m,"content":m}))' "$STATUS" "$MSG")"
+curl -fsS -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$URL" >/dev/null

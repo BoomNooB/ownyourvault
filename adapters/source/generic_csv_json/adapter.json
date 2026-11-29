@@ -1,0 +1,12 @@
+{
+  "id": "generic_csv_json",
+  "category": "source",
+  "name": "Generic Bitwarden JSON / CSV Import",
+  "summary": "Standard Bitwarden web/CLI import followed by redacted audit, deduplication, URL cleanup, and folder organization.",
+  "supports": ["csv", "json", "lastpass", "dashlane", "bitwarden"],
+  "required_vars": [],
+  "templates": [],
+  "post_checks": [
+    "Shred unencrypted CSV/JSON export files after importing and verifying backup."
+  ]
+}

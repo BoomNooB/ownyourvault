@@ -1,0 +1,19 @@
+{
+  "id": "tailscale",
+  "category": "ingress",
+  "name": "Tailscale Private Tailnet Only",
+  "summary": "Bind Vaultwarden locally and expose HTTPS strictly inside your Tailscale tailnet via tailscale serve.",
+  "supports": ["private-only", "zero-public-exposure", "tailnet"],
+  "required_vars": ["DOMAIN"],
+  "templates": [
+    {
+      "source": "docker-compose.override.yml.tmpl",
+      "target": "docker-compose.override.yml",
+      "executable": false
+    }
+  ],
+  "post_checks": [
+    "Run `tailscale serve --bg http://127.0.0.1:8080` on the host and test from a tailnet device.",
+    "Remember WebAuthn RP ID / HTTPS domain must match your *.ts.net MagicDNS hostname."
+  ]
+}

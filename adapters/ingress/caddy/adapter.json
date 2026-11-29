@@ -1,0 +1,24 @@
+{
+  "id": "caddy",
+  "category": "ingress",
+  "name": "Caddy Automatic HTTPS Reverse Proxy",
+  "summary": "Direct Let's Encrypt HTTPS + WebSocket reverse proxy for hosts with public TCP 80/443.",
+  "supports": ["public-vps", "ec2", "letsencrypt", "self-contained"],
+  "required_vars": ["DOMAIN"],
+  "templates": [
+    {
+      "source": "Caddyfile.tmpl",
+      "target": "Caddyfile",
+      "executable": false
+    },
+    {
+      "source": "docker-compose.override.yml.tmpl",
+      "target": "docker-compose.override.yml",
+      "executable": false
+    }
+  ],
+  "post_checks": [
+    "Confirm DNS A/AAAA record for {{DOMAIN}} points to host IP and ports 80/443 are reachable.",
+    "Confirm Caddy issues valid TLS cert and blocks /admin (403)."
+  ]
+}

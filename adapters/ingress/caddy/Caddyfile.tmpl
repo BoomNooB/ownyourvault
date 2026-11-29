@@ -1,0 +1,18 @@
+{{DOMAIN}} {
+  encode zstd gzip
+
+  header {
+    Strict-Transport-Security "max-age=31536000;"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "SAMEORIGIN"
+    Referrer-Policy "same-origin"
+  }
+
+  # Block public /admin access by default (remove/restrict by IP only if temporarily needed)
+  @blocked path /admin*
+  respond @blocked 403
+
+  reverse_proxy vaultwarden:80 {
+    header_up X-Real-IP {remote_host}
+  }
+}

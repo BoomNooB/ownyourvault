@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# AWS EC2 setup checklist / helper (region={{AWS_REGION}}, type={{EC2_INSTANCE_TYPE}}).
+set -euo pipefail
+
+echo "AWS EC2 helper for {{DOMAIN}}"
+echo "Recommended Security Group:"
+echo "  - If using cloudflare_tunnel or tailscale: NO inbound 80/443 needed!"
+echo "  - If using caddy: allow inbound TCP 80, 443 from 0.0.0.0/0 (and SSH 22 only from your IP or disable SSH via SSM)."
+echo "  - Enable encrypted EBS root volume and take an EBS snapshot before vault cleanup."
+echo "Upload this bundle to /opt/vaultwarden on EC2, create .env from .env.example, and run: docker compose up -d"

@@ -1,0 +1,19 @@
+{
+  "id": "docker_host",
+  "category": "compute",
+  "name": "Generic Linux / VPS / Raspberry Pi Docker Host",
+  "summary": "Bootstraps any Debian/Ubuntu host (VPS, Hetzner, DigitalOcean, Raspberry Pi, mini PC) for Docker Compose.",
+  "supports": ["vps", "raspberry-pi", "linux"],
+  "required_vars": ["VW_DATA_DIR", "BACKUP_LOCAL_DIR"],
+  "templates": [
+    {
+      "source": "setup_host.sh.tmpl",
+      "target": "scripts/setup_host.sh",
+      "executable": true
+    }
+  ],
+  "post_checks": [
+    "Enable UFW / host firewall and SSH key-only authentication.",
+    "Ensure sqlite3, openssl, and curl are installed for backup_runner.sh."
+  ]
+}

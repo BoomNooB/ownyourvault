@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Proxmox VE host helper: create pre-migration snapshot and remind firewall settings.
+# Intended to be reviewed and executed on your Proxmox host or wrapped by your assistant.
+set -euo pipefail
+
+VM_ID="{{VM_ID}}"
+echo "Proxmox helper for VM $VM_ID ({{VM_CORES}} vCPU, {{VM_MEM_MB}} MB RAM, {{VM_DISK_GB}} GB disk)"
+echo "1) Ensure Proxmox Datacenter/VM Firewall is ON and blocks RFC1918 LAN access from VM $VM_ID."
+echo "2) Before bulk vault cleanup, take a host snapshot:"
+echo "   qm snapshot $VM_ID pre-vault-cleanup --description 'Before Vaultwarden migration cleanup'"
+echo "3) On the guest VM, install Docker Engine + sqlite3 + openssl + curl and deploy docker-compose.yml."

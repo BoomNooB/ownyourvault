@@ -1,0 +1,19 @@
+{
+  "id": "rclone_cloud",
+  "category": "backup",
+  "name": "rclone Off-Site Cloud (Google Drive / S3 / B2)",
+  "summary": "Uploads the already-encrypted single archive to Google Drive, S3, Backblaze B2, or Cloudflare R2 via rclone.",
+  "supports": ["gdrive", "s3", "b2", "r2", "off-site"],
+  "required_vars": ["RCLONE_REMOTE", "BACKUP_RETENTION_DAYS"],
+  "templates": [
+    {
+      "source": "backup_rclone_cloud.sh.tmpl",
+      "target": "scripts/backup_rclone_cloud.sh",
+      "executable": true
+    }
+  ],
+  "post_checks": [
+    "Configure `rclone config` non-secret remote name matching RCLONE_REMOTE.",
+    "Verify cloud download + decryption with tools/backup_verify.py."
+  ]
+}

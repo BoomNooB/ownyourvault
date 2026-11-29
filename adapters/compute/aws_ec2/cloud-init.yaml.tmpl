@@ -1,0 +1,17 @@
+#cloud-config
+# Cloud-init user data for Ubuntu 24.04 EC2 host ({{EC2_INSTANCE_TYPE}} in {{AWS_REGION}})
+package_update: true
+package_upgrade: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - sqlite3
+  - openssl
+  - curl
+  - rclone
+  - unattended-upgrades
+
+runcmd:
+  - systemctl enable --now docker
+  - mkdir -p {{VW_DATA_DIR}} {{BACKUP_LOCAL_DIR}}
+  - chmod 700 {{VW_DATA_DIR}} {{BACKUP_LOCAL_DIR}}

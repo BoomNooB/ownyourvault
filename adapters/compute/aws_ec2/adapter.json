@@ -1,0 +1,24 @@
+{
+  "id": "aws_ec2",
+  "category": "compute",
+  "name": "AWS EC2 Ubuntu Host",
+  "summary": "Cloud VM on AWS EC2 (Arm64 Graviton or x86_64) provisioned with cloud-init and minimal Security Group rules.",
+  "supports": ["cloud", "ebs-snapshots", "zero-hardware"],
+  "required_vars": ["EC2_INSTANCE_TYPE", "AWS_REGION"],
+  "templates": [
+    {
+      "source": "cloud-init.yaml.tmpl",
+      "target": "scripts/ec2-cloud-init.yaml",
+      "executable": false
+    },
+    {
+      "source": "provision_ec2.sh.tmpl",
+      "target": "scripts/provision_ec2.sh",
+      "executable": true
+    }
+  ],
+  "post_checks": [
+    "Restrict EC2 Security Group SSH (22) to your home IP or AWS SSM Session Manager only.",
+    "Verify EBS volume encryption at rest is enabled."
+  ]
+}
